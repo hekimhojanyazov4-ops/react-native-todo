@@ -27,7 +27,7 @@ export async function loadTasks(): Promise<TaskItem[]> {
         const raw = await AsyncStorage.getItem(TASKS_STORAGE_KEY);
         return raw ? (JSON.parse(raw) as TaskItem[]) : [];
     } catch (error) {
-        console.error("Zadaçalary okamakda ýalňyşlyk:", error);
+        console.error("Ýumuşlary okamakda ýalňyşlyk:", error);
         return [];
     }
 }
@@ -36,6 +36,6 @@ export async function saveTasks(tasks: TaskItem[]): Promise<void> {
     try {
         await AsyncStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(tasks));
     } catch (error) {
-        console.error("Zadaçalary ýatda saklamakda ýalňyşlyk:", error);
+        console.error("Ýumuşlary ýatda saklamakda ýalňyşlyk:", error);
     }
 }

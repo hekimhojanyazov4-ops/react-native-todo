@@ -287,7 +287,7 @@ export default function App() {
               activeTab === 'tasks' && styles.navLabelActive,
             ]}
           >
-            Zadaçalar
+            Ýumuşlar
           </Text>
         </TouchableOpacity>
       </View>

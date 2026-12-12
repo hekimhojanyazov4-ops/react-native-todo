@@ -43,12 +43,12 @@ export const TasksView: React.FC<Props> = ({
 
   return (
     <View style={styles.container}>
-      <Text style={styles.heading}>Zadaçalar</Text>
+      <Text style={styles.heading}>Ýumuşlar</Text>
 
       <View style={styles.inputRow}>
         <TextInput
           style={styles.input}
-          placeholder="Täze zadaça ýazyň..."
+          placeholder="Täze ýumuş ýazyň..."
           value={input}
           onChangeText={setInput}
           onSubmitEditing={handleSubmit}
