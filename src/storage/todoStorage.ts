@@ -1,41 +1,135 @@
+
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { NoteItem, TaskItem } from "../types/todo";
 
-const NOTES_STORAGE_KEY = "@notes_zametka_v2";
-const TASKS_STORAGE_KEY = "@tasks_todo_v2";
+// --------------------------------------------------
+// Storage configuration
+// --------------------------------------------------
 
-export async function loadNotes(): Promise<NoteItem[]> {
+const STORAGE_KEYS = {
+    NOTES: "@notes_zametka_v2",
+    TASKS: "@tasks_todo_v2",
+} as const;
+
+// --------------------------------------------------
+// Generic storage utilities
+// --------------------------------------------------
+
+async function readStorage<T>(
+    key: string,
+    validator: (data: unknown) => data is T,
+): Promise<T[]> {
     try {
-        const raw = await AsyncStorage.getItem(NOTES_STORAGE_KEY);
-        return raw ? (JSON.parse(raw) as NoteItem[]) : [];
+        const raw = await AsyncStorage.getItem(key);
+
+        if (!raw) {
+            return [];
+        }
+
+        const parsed: unknown = JSON.parse(raw);
+
+        if (!Array.isArray(parsed)) {
+            console.warn(`Invalid storage format: ${key}`);
+            return [];
+        }
+
+        if (!parsed.every(validator)) {
+            console.warn(`Invalid stored data detected: ${key}`);
+            return [];
+        }
+
+        return parsed;
     } catch (error) {
-        console.error("Bellikleri okamakda ýalňyşlyk:", error);
+        console.error(`Storage read error [${key}]:`, error);
         return [];
     }
 }
 
-export async function saveNotes(notes: NoteItem[]): Promise<void> {
+async function writeStorage<T>(key: string, data: T[]): Promise<boolean> {
     try {
-        await AsyncStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(notes));
+        await AsyncStorage.setItem(key, JSON.stringify(data));
+        return true;
     } catch (error) {
-        console.error("Bellikleri ýatda saklamakda ýalňyşlyk:", error);
+        console.error(`Storage write error [${key}]:`, error);
+        return false;
     }
 }
 
-export async function loadTasks(): Promise<TaskItem[]> {
+// --------------------------------------------------
+// Data validators
+// --------------------------------------------------
+
+function isNoteItem(data: unknown): data is NoteItem {
+    if (!data || typeof data !== "object") {
+        return false;
+    }
+
+    const item = data as Record<string, unknown>;
+
+    return (
+        typeof item.id === "string" &&
+        typeof item.title === "string" &&
+        typeof item.content === "string" &&
+        typeof item.category === "string" &&
+        typeof item.completed === "boolean" &&
+        typeof item.updatedAt === "string"
+    );
+}
+
+function isTaskItem(data: unknown): data is TaskItem {
+    if (!data || typeof data !== "object") {
+        return false;
+    }
+
+    const item = data as Record<string, unknown>;
+
+    return (
+        typeof item.id === "string" &&
+        typeof item.title === "string" &&
+        typeof item.completed === "boolean"
+    );
+}
+
+// --------------------------------------------------
+// Notes storage
+// --------------------------------------------------
+
+export const loadNotes = (): Promise<NoteItem[]> =>
+    readStorage(STORAGE_KEYS.NOTES, isNoteItem);
+
+export const saveNotes = (notes: NoteItem[]): Promise<boolean> =>
+    writeStorage(STORAGE_KEYS.NOTES, notes);
+
+// --------------------------------------------------
+// Tasks storage
+// --------------------------------------------------
+
+export const loadTasks = (): Promise<TaskItem[]> =>
+    readStorage(STORAGE_KEYS.TASKS, isTaskItem);
+
+export const saveTasks = (tasks: TaskItem[]): Promise<boolean> =>
+    writeStorage(STORAGE_KEYS.TASKS, tasks);
+
+// --------------------------------------------------
+// Storage utilities
+// --------------------------------------------------
+
+export async function clearNotes(): Promise<boolean> {
     try {
-        const raw = await AsyncStorage.getItem(TASKS_STORAGE_KEY);
-        return raw ? (JSON.parse(raw) as TaskItem[]) : [];
+        await AsyncStorage.removeItem(STORAGE_KEYS.NOTES);
+        return true;
     } catch (error) {
-        console.error("Ýumuşlary okamakda ýalňyşlyk:", error);
-        return [];
+        console.error("Notes clear error:", error);
+        return false;
     }
 }
 
-export async function saveTasks(tasks: TaskItem[]): Promise<void> {
+export async function clearTasks(): Promise<boolean> {
     try {
-        await AsyncStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(tasks));
+        await AsyncStorage.removeItem(STORAGE_KEYS.TASKS);
+        return true;
     } catch (error) {
-        console.error("Ýumuşlary ýatda saklamakda ýalňyşlyk:", error);
+        console.error("Tasks clear error:", error);
+        return false;
     }
 }

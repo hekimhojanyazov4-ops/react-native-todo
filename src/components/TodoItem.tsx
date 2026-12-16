@@ -1,5 +1,11 @@
+
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { NoteItem } from '../types/todo';
 
@@ -10,48 +16,84 @@ interface Props {
   onDelete: (id: string) => void;
 }
 
+const COLORS = {
+  surface: '#FFFFFF',
+  border: '#EAECE9',
+  title: '#202923',
+  text: '#727B74',
+  muted: '#A0A8A1',
+  primary: '#39765A',
+  primarySoft: '#EAF2EC',
+  danger: '#C66B68',
+  dangerSoft: '#F9EEEE',
+  badge: '#F0F3F0',
+};
+
 export const TodoItem: React.FC<Props> = ({
   item,
   onToggleComplete,
   onEdit,
   onDelete,
 }) => {
-  const formattedDate = new Date(item.updatedAt).toLocaleDateString('tk-TM', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  });
+  const formattedDate = new Date(item.updatedAt).toLocaleDateString(
+    'tk-TM',
+    {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    },
+  );
 
   return (
     <TouchableOpacity
-      style={styles.card}
+      style={[
+        styles.card,
+        item.completed && styles.completedCard,
+      ]}
       onPress={() => onEdit(item)}
-      activeOpacity={0.8}
+      activeOpacity={0.92}
     >
-      <View style={styles.topRow}>
+      {/* Main content */}
+      <View style={styles.main}>
         <TouchableOpacity
+          style={[
+            styles.checkbox,
+            item.completed && styles.checkboxCompleted,
+          ]}
           onPress={() => onToggleComplete(item.id)}
-          hitSlop={8}
-          style={styles.checkBtn}
+          hitSlop={10}
+          activeOpacity={0.7}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: item.completed }}
+          accessibilityLabel="Belligiň ýagdaýyny üýtget"
         >
-          <Ionicons
-            name={item.completed ? 'checkmark-circle' : 'ellipse-outline'}
-            size={22}
-            color={item.completed ? '#16a34a' : '#64748b'}
-          />
+          {item.completed && (
+            <Ionicons
+              name="checkmark"
+              size={15}
+              color="#FFFFFF"
+            />
+          )}
         </TouchableOpacity>
 
         <View style={styles.textBlock}>
           <Text
-            style={[styles.title, item.completed && styles.completedText]}
-            numberOfLines={1}
+            style={[
+              styles.title,
+              item.completed && styles.completedText,
+            ]}
+            numberOfLines={2}
           >
-            {item.title || 'Atsyz bellik'}
+            {item.title?.trim() || 'Atsyz bellik'}
           </Text>
-          {!!item.content && (
+
+          {!!item.content?.trim() && (
             <Text
-              style={[styles.content, item.completed && styles.completedText]}
-              numberOfLines={3}
+              style={[
+                styles.description,
+                item.completed && styles.completedText,
+              ]}
+              numberOfLines={2}
             >
               {item.content}
             </Text>
@@ -59,18 +101,56 @@ export const TodoItem: React.FC<Props> = ({
         </View>
       </View>
 
-      <View style={styles.footerRow}>
-        <View style={styles.metaGroup}>
-          <Text style={styles.badge}>{item.category}</Text>
-          <Text style={styles.dateText}>{formattedDate}</Text>
+      {/* Footer */}
+      <View style={styles.footer}>
+        <View style={styles.metadata}>
+          <View style={styles.categoryBadge}>
+            <View style={styles.categoryDot} />
+            <Text style={styles.categoryText} numberOfLines={1}>
+              {item.category}
+            </Text>
+          </View>
+
+          <View style={styles.dateContainer}>
+            <Ionicons
+              name="calendar-outline"
+              size={13}
+              color={COLORS.muted}
+            />
+            <Text style={styles.dateText}>
+              {formattedDate}
+            </Text>
+          </View>
         </View>
 
+        {/* Actions */}
         <View style={styles.actions}>
-          <TouchableOpacity onPress={() => onEdit(item)} hitSlop={8}>
-            <Ionicons name="create-outline" size={20} color="#2563eb" />
+          <TouchableOpacity
+            style={styles.actionButton}
+            onPress={() => onEdit(item)}
+            hitSlop={8}
+            activeOpacity={0.7}
+            accessibilityLabel="Üýtget"
+          >
+            <Ionicons
+              name="create-outline"
+              size={18}
+              color={COLORS.text}
+            />
           </TouchableOpacity>
-          <TouchableOpacity onPress={() => onDelete(item.id)} hitSlop={8}>
-            <Ionicons name="trash-outline" size={20} color="#dc2626" />
+
+          <TouchableOpacity
+            style={[styles.actionButton, styles.deleteButton]}
+            onPress={() => onDelete(item.id)}
+            hitSlop={8}
+            activeOpacity={0.7}
+            accessibilityLabel="Poz"
+          >
+            <Ionicons
+              name="trash-outline"
+              size={17}
+              color={COLORS.danger}
+            />
           </TouchableOpacity>
         </View>
       </View>
@@ -80,69 +160,139 @@ export const TodoItem: React.FC<Props> = ({
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: '#ffffff',
-    padding: 14,
-    borderRadius: 12,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 16,
     marginBottom: 12,
-    elevation: 1,
   },
-  topRow: {
+
+  completedCard: {
+    backgroundColor: '#FCFDFC',
+  },
+
+  main: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: 10,
+    gap: 12,
   },
-  checkBtn: {
-    marginTop: 2,
+
+  checkbox: {
+    width: 23,
+    height: 23,
+    borderRadius: 8,
+    borderWidth: 1.6,
+    borderColor: '#C8D0C9',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+    backgroundColor: '#FFFFFF',
   },
+
+  checkboxCompleted: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
+  },
+
   textBlock: {
     flex: 1,
+    minWidth: 0,
   },
+
   title: {
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: '700',
-    color: '#0f172a',
-    marginBottom: 4,
+    lineHeight: 22,
+    letterSpacing: -0.3,
+    color: COLORS.title,
   },
-  content: {
-    fontSize: 14,
+
+  description: {
+    fontSize: 13.5,
     lineHeight: 20,
-    color: '#334155',
+    color: COLORS.text,
+    marginTop: 5,
+    letterSpacing: 0.05,
   },
+
   completedText: {
+    color: COLORS.muted,
     textDecorationLine: 'line-through',
-    color: '#94a3b8',
   },
-  footerRow: {
+
+  footer: {
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 12,
-    paddingTop: 10,
+    marginTop: 16,
+    paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: '#f1f5f9',
-  },
-  metaGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    borderTopColor: '#F0F2EF',
     gap: 8,
   },
-  badge: {
-    fontSize: 12,
+
+  metadata: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+    flex: 1,
+  },
+
+  categoryBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.badge,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 7,
+    gap: 6,
+    maxWidth: 130,
+  },
+
+  categoryDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: COLORS.primary,
+  },
+
+  categoryText: {
+    fontSize: 11,
     fontWeight: '600',
-    color: '#1d4ed8',
-    backgroundColor: '#dbeafe',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    overflow: 'hidden',
+    color: '#53645A',
   },
+
+  dateContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+
   dateText: {
-    fontSize: 12,
-    color: '#64748b',
+    fontSize: 11,
+    fontWeight: '500',
+    color: COLORS.muted,
   },
+
   actions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
+    gap: 7,
+  },
+
+  actionButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#F4F6F3',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  deleteButton: {
+    backgroundColor: COLORS.dangerSoft,
   },
 });
