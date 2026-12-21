@@ -23,65 +23,74 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 
 import {
+  AppSettings,
   CATEGORIES,
   CategoryType,
+  LanguageCode,
   NoteItem,
+  SecretVaultData,
   TabRoute,
   TaskItem,
+  ThemeMode,
 } from "./src/types/todo";
 
 import {
+  changeEncryptedVaultPassword,
+  DEFAULT_SETTINGS,
+  hasEncryptedVault,
   loadNotes,
+  loadSettings,
   loadTasks,
+  saveEncryptedVault,
   saveNotes,
+  saveSettings,
   saveTasks,
+  setupEncryptedVault,
+  unlockEncryptedVault,
 } from "./src/storage/todoStorage";
 
+import { THEMES } from "./src/theme/themes";
+import { TRANSLATIONS } from "./src/i18n/translations";
+import { VaultKeys } from "./src/utils/crypto";
 import { TasksView } from "./src/components/TasksView";
 import { NoteCard } from "./src/components/NoteCard";
 import { NoteDraft, NoteEditorModal } from "./src/components/NoteEditorModal";
 import { SaveButton, SaveStatus } from "./src/components/SaveButton";
+import { SettingsView } from "./src/components/SettingsView";
+import { VaultAuthModal, VaultAuthMode } from "./src/components/VaultAuthModal";
+import { SecretVaultModal } from "./src/components/SecretVaultModal";
 
 // --------------------------------------------------
-// THEME
+// CONSTANTS
 // --------------------------------------------------
 
-const COLORS = {
-  background: "#F6F7F4",
-  surface: "#FFFFFF",
-  surfaceSecondary: "#EFF2ED",
-
-  primary: "#39765A",
-  primaryDark: "#28583F",
-  primarySoft: "#EAF2EC",
-
-  title: "#202923",
-  text: "#667168",
-  muted: "#98A199",
-
-  border: "#E6EAE4",
-  danger: "#C66B68",
-
-  white: "#FFFFFF",
+const TABS: TabRoute[] = ["notes", "tasks", "settings"];
+const TAB_INDEX: Record<TabRoute, number> = {
+  notes: 0,
+  tasks: 1,
+  settings: 2,
 };
 
 const FILTER_CATEGORIES = ["Ählisi", ...CATEGORIES] as const;
-
-const TAB_TRANSITION_DURATION = 175;
-const SWIPE_ACTIVATION_DX = 10;
-const SWIPE_DIRECTION_RATIO = 1.35;
-const SWIPE_PROGRESS_THRESHOLD = 0.18;
-const SWIPE_VELOCITY_THRESHOLD = 0.25;
-const SAVE_DEBOUNCE_MS = 200;
-const SAVE_TOAST_DURATION_MS = 1800;
-
 type CategoryFilter = "Ählisi" | CategoryType;
 
-const noteKeyExtractor = (item: NoteItem) => item.id;
+const TAB_TRANSITION_DURATION = 180;
+const SWIPE_ACTIVATION_DX = 12;
+const SWIPE_DIRECTION_RATIO = 1.35;
+const SWIPE_PROGRESS_THRESHOLD = 0.22;
+const SWIPE_VELOCITY_THRESHOLD = 0.28;
 
-// --------------------------------------------------
-// HELPERS
-// --------------------------------------------------
+const PULL_ZONE_MAX_Y = 250;
+const PULL_ACTIVATION_DY = 14;
+const PULL_TRIGGER_DY = 78;
+const PULL_MAX_VISUAL_DY = 112;
+
+const SAVE_DEBOUNCE_MS = 200;
+const TOAST_DURATION_MS = 1900;
+
+const EMPTY_VAULT_DATA: SecretVaultData = { notes: [], tasks: [] };
+
+const noteKeyExtractor = (item: NoteItem) => item.id;
 
 const createId = (): string => {
   return `${Date.now().toString(36)}-${Math.random()
@@ -95,10 +104,10 @@ const createId = (): string => {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabRoute>("notes");
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
-
   const [isLoaded, setIsLoaded] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -108,30 +117,52 @@ export default function App() {
   // Note modal state
   const [modalVisible, setModalVisible] = useState(false);
   const [editingNote, setEditingNote] = useState<NoteItem | null>(null);
-  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
 
-  // Separate queues prevent older storage writes
-  // from overwriting newer data.
+  // Save feedback state
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastKind, setToastKind] = useState<"success" | "error">("success");
+
+  // Secret Vault state
+  const [vaultConfigured, setVaultConfigured] = useState(false);
+  const [vaultAuthVisible, setVaultAuthVisible] = useState(false);
+  const [vaultAuthMode, setVaultAuthMode] = useState<VaultAuthMode>("unlock");
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const [vaultData, setVaultData] = useState<SecretVaultData>(EMPTY_VAULT_DATA);
+  const [vaultSaveStatus, setVaultSaveStatus] = useState<SaveStatus>("idle");
+  const [isPullReady, setIsPullReady] = useState(false);
+
+  const theme = THEMES[settings.theme];
+  const t = TRANSLATIONS[settings.language];
+
+  // Refs for persistence & gestures
   const isMountedRef = useRef(true);
   const notesRef = useRef<NoteItem[]>(notes);
   const tasksRef = useRef<TaskItem[]>(tasks);
+  const vaultDataRef = useRef<SecretVaultData>(vaultData);
+  const vaultKeysRef = useRef<VaultKeys | null>(null);
+  const vaultConfiguredRef = useRef(false);
+
   const notesSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const tasksSaveQueue = useRef<Promise<void>>(Promise.resolve());
+  const vaultSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const lastPersistedNotesRef = useRef<NoteItem[] | null>(null);
   const lastPersistedTasksRef = useRef<TaskItem[] | null>(null);
   const pendingNotesRef = useRef<NoteItem[] | null>(null);
   const pendingTasksRef = useRef<TaskItem[] | null>(null);
   const notesSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tasksSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const saveFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+  const vaultSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const vaultSaveTimerUiRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
-  const toastOpacity = useRef(new Animated.Value(0)).current;
-  const toastTranslateY = useRef(new Animated.Value(12)).current;
 
-  // Page transition & swipe gesture state (both screens stay mounted)
+  // Animations
   const { width: screenWidth } = useWindowDimensions();
-  const slideDistance = Math.round(Math.min(110, Math.max(64, screenWidth * 0.28)));
+  const slideDistance = Math.round(
+    Math.min(96, Math.max(54, screenWidth * 0.24)),
+  );
   const dragSpan = Math.max(200, screenWidth * 0.65);
 
   const activeTabRef = useRef<TabRoute>(activeTab);
@@ -139,9 +170,18 @@ export default function App() {
   const dragStartProgressRef = useRef(0);
   const activeTransitionRef = useRef<Animated.CompositeAnimation | null>(null);
   const tabProgress = useRef(new Animated.Value(0)).current;
+
+  const pullY = useRef(new Animated.Value(0)).current;
+  const pullReadyRef = useRef(false);
+  const activeGestureModeRef = useRef<"none" | "horizontal" | "pull">("none");
+
+  const themeFlashOpacity = useRef(new Animated.Value(1)).current;
   const notesListOpacity = useRef(new Animated.Value(1)).current;
   const notesListTranslateY = useRef(new Animated.Value(0)).current;
   const hasMountedCategoryRef = useRef(false);
+
+  const toastOpacity = useRef(new Animated.Value(0)).current;
+  const toastTranslateY = useRef(new Animated.Value(14)).current;
 
   useEffect(() => {
     dragSpanRef.current = dragSpan;
@@ -152,6 +192,34 @@ export default function App() {
   }, [activeTab]);
 
   useEffect(() => {
+    notesRef.current = notes;
+  }, [notes]);
+
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
+
+  useEffect(() => {
+    vaultDataRef.current = vaultData;
+  }, [vaultData]);
+
+  useEffect(() => {
+    vaultConfiguredRef.current = vaultConfigured;
+  }, [vaultConfigured]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      activeTransitionRef.current?.stop();
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (vaultSaveTimerUiRef.current)
+        clearTimeout(vaultSaveTimerUiRef.current);
+    };
+  }, []);
+
+  // Category switch subtle fade-in
+  useEffect(() => {
     if (!hasMountedCategoryRef.current) {
       hasMountedCategoryRef.current = true;
       return;
@@ -159,7 +227,6 @@ export default function App() {
 
     notesListOpacity.stopAnimation();
     notesListTranslateY.stopAnimation();
-
     notesListOpacity.setValue(0.35);
     notesListTranslateY.setValue(5);
 
@@ -179,79 +246,98 @@ export default function App() {
     ]);
 
     anim.start();
-
     return () => {
       anim.stop();
     };
   }, [selectedCategory, notesListOpacity, notesListTranslateY]);
 
-  useEffect(() => {
-    notesRef.current = notes;
-  }, [notes]);
+  // ------------------------------------------------
+  // TOAST FEEDBACK
+  // ------------------------------------------------
 
-  useEffect(() => {
-    tasksRef.current = tasks;
-  }, [tasks]);
+  const showToast = useCallback(
+    (message: string, kind: "success" | "error" = "success") => {
+      if (!isMountedRef.current) return;
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
 
-  useEffect(() => {
-    isMountedRef.current = true;
+      setToastMessage(message);
+      setToastKind(kind);
 
-    return () => {
-      isMountedRef.current = false;
-      activeTransitionRef.current?.stop();
-      if (saveFeedbackTimerRef.current) {
-        clearTimeout(saveFeedbackTimerRef.current);
-      }
-    };
-  }, []);
+      toastOpacity.stopAnimation();
+      toastTranslateY.stopAnimation();
+      toastOpacity.setValue(0);
+      toastTranslateY.setValue(14);
 
-  const navIndicatorNotesX = screenWidth / 4 - 14;
-  const navIndicatorTasksX = (screenWidth * 3) / 4 - 14;
+      Animated.parallel([
+        Animated.timing(toastOpacity, {
+          toValue: 1,
+          duration: 155,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(toastTranslateY, {
+          toValue: 0,
+          duration: 155,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]).start();
 
-  const {
-    notesOpacity,
-    tasksOpacity,
-    notesTranslateX,
-    tasksTranslateX,
-    navIndicatorTranslateX,
-  } = useMemo(
-    () => ({
-      notesOpacity: tabProgress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [1, 0],
-        extrapolate: "clamp",
-      }),
-      tasksOpacity: tabProgress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [0, 1],
-        extrapolate: "clamp",
-      }),
-      notesTranslateX: tabProgress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [0, -slideDistance],
-        extrapolate: "clamp",
-      }),
-      tasksTranslateX: tabProgress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [slideDistance, 0],
-        extrapolate: "clamp",
-      }),
-      navIndicatorTranslateX: tabProgress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [navIndicatorNotesX, navIndicatorTasksX],
-        extrapolate: "clamp",
-      }),
-    }),
-    [tabProgress, slideDistance, navIndicatorNotesX, navIndicatorTasksX],
+      toastTimerRef.current = setTimeout(() => {
+        Animated.parallel([
+          Animated.timing(toastOpacity, {
+            toValue: 0,
+            duration: 160,
+            easing: Easing.in(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(toastTranslateY, {
+            toValue: 12,
+            duration: 160,
+            easing: Easing.in(Easing.cubic),
+            useNativeDriver: true,
+          }),
+        ]).start(({ finished }) => {
+          if (finished && isMountedRef.current) {
+            setToastMessage(null);
+            setSaveStatus((prev) =>
+              prev === "saved" || prev === "error" ? "idle" : prev,
+            );
+          }
+        });
+      }, TOAST_DURATION_MS);
+    },
+    [toastOpacity, toastTranslateY],
   );
 
   // ------------------------------------------------
-  // TAB TRANSITION & SWIPE GESTURE
+  // SECRET VAULT AUTH TRIGGERS
+  // ------------------------------------------------
+
+  const openVaultAuth = useCallback((forcedMode?: VaultAuthMode) => {
+    Keyboard.dismiss();
+    const nextMode: VaultAuthMode =
+      forcedMode ?? (vaultConfiguredRef.current ? "unlock" : "setup");
+    setVaultAuthMode(nextMode);
+    setVaultAuthVisible(true);
+  }, []);
+
+  const handleOpenVaultFromSettings = useCallback(() => {
+    openVaultAuth();
+  }, [openVaultAuth]);
+
+  const handleChangeVaultPassFromSettings = useCallback(() => {
+    openVaultAuth("change");
+  }, [openVaultAuth]);
+
+  // ------------------------------------------------
+  // 3-TAB TRANSITIONS & COMBINED GESTURES
+  // (Horizontal swipe = tabs, Pull-down from top = Secret Vault)
   // ------------------------------------------------
 
   const animateToTab = useCallback(
     (targetTab: TabRoute, velocity?: number) => {
-      const toValue = targetTab === "tasks" ? 1 : 0;
+      const toValue = TAB_INDEX[targetTab];
       const didChange = activeTabRef.current !== targetTab;
 
       activeTransitionRef.current?.stop();
@@ -267,8 +353,8 @@ export default function App() {
           ? Animated.spring(tabProgress, {
               toValue,
               velocity,
-              stiffness: 360,
-              damping: 34,
+              stiffness: 350,
+              damping: 33,
               mass: 0.9,
               overshootClamping: true,
               useNativeDriver: true,
@@ -290,25 +376,60 @@ export default function App() {
     [tabProgress],
   );
 
+  const resetPullIndicator = useCallback(() => {
+    pullReadyRef.current = false;
+    setIsPullReady(false);
+    Animated.spring(pullY, {
+      toValue: 0,
+      stiffness: 360,
+      damping: 30,
+      mass: 0.8,
+      useNativeDriver: true,
+    }).start();
+  }, [pullY]);
+
   const panResponder = useRef(
     PanResponder.create({
-      onMoveShouldSetPanResponder: (_event, gestureState) => {
+      onMoveShouldSetPanResponder: (event, gestureState) => {
         const { dx, dy } = gestureState;
-        const isHorizontal = Math.abs(dx) > Math.abs(dy) * SWIPE_DIRECTION_RATIO;
+        const absDx = Math.abs(dx);
+        const absDy = Math.abs(dy);
 
-        if (!isHorizontal) return false;
-
-        if (activeTabRef.current === "notes") {
-          return dx < -SWIPE_ACTIVATION_DX;
+        // 1. Pull down from top area to enter Secret Vault
+        const startedNearTop = event.nativeEvent.pageY - dy < PULL_ZONE_MAX_Y;
+        if (
+          startedNearTop &&
+          dy > PULL_ACTIVATION_DY &&
+          absDy > absDx * 1.4
+        ) {
+          activeGestureModeRef.current = "pull";
+          return true;
         }
 
-        return dx > SWIPE_ACTIVATION_DX;
+        // 2. Horizontal swipe between 3 tabs
+        if (absDx > SWIPE_ACTIVATION_DX && absDx > absDy * SWIPE_DIRECTION_RATIO) {
+          const currentIdx = TAB_INDEX[activeTabRef.current];
+          const canSwipeLeft = currentIdx < TABS.length - 1 && dx < 0;
+          const canSwipeRight = currentIdx > 0 && dx > 0;
+
+          if (canSwipeLeft || canSwipeRight) {
+            activeGestureModeRef.current = "horizontal";
+            return true;
+          }
+        }
+
+        return false;
       },
 
       onPanResponderTerminationRequest: () => true,
 
       onPanResponderGrant: () => {
-        dragStartProgressRef.current = activeTabRef.current === "tasks" ? 1 : 0;
+        if (activeGestureModeRef.current === "pull") {
+          pullY.stopAnimation();
+          return;
+        }
+
+        dragStartProgressRef.current = TAB_INDEX[activeTabRef.current];
         activeTransitionRef.current?.stop();
         activeTransitionRef.current = null;
         tabProgress.stopAnimation((value) => {
@@ -317,42 +438,144 @@ export default function App() {
       },
 
       onPanResponderMove: (_event, gestureState) => {
+        if (activeGestureModeRef.current === "pull") {
+          const damped = Math.max(
+            0,
+            Math.min(PULL_MAX_VISUAL_DY, gestureState.dy * 0.72),
+          );
+          pullY.setValue(damped);
+
+          const ready = gestureState.dy >= PULL_TRIGGER_DY;
+          if (ready !== pullReadyRef.current) {
+            pullReadyRef.current = ready;
+            setIsPullReady(ready);
+          }
+          return;
+        }
+
         const nextProgress = Math.max(
           0,
-          Math.min(1, dragStartProgressRef.current - gestureState.dx / dragSpanRef.current),
+          Math.min(
+            TABS.length - 1,
+            dragStartProgressRef.current -
+              gestureState.dx / dragSpanRef.current,
+          ),
         );
         tabProgress.setValue(nextProgress);
       },
 
       onPanResponderRelease: (_event, gestureState) => {
-        const { dx, vx } = gestureState;
-        const currentTab = activeTabRef.current;
-        const span = dragSpanRef.current;
-        const progress = Math.max(
-          0,
-          Math.min(1, dragStartProgressRef.current - dx / span),
-        );
-        const springVelocity = -vx / span;
+        const mode = activeGestureModeRef.current;
+        activeGestureModeRef.current = "none";
 
-        if (currentTab === "notes") {
-          const shouldGoToTasks =
-            progress > SWIPE_PROGRESS_THRESHOLD ||
-            vx < -SWIPE_VELOCITY_THRESHOLD;
-          animateToTab(shouldGoToTasks ? "tasks" : "notes", springVelocity);
+        if (mode === "pull") {
+          const shouldOpenVault = gestureState.dy >= PULL_TRIGGER_DY;
+          resetPullIndicator();
+          if (shouldOpenVault) {
+            openVaultAuth();
+          }
           return;
         }
 
-        const shouldGoToNotes =
-          progress < 1 - SWIPE_PROGRESS_THRESHOLD ||
-          vx > SWIPE_VELOCITY_THRESHOLD;
-        animateToTab(shouldGoToNotes ? "notes" : "tasks", springVelocity);
+        const { dx, vx } = gestureState;
+        const currentIdx = TAB_INDEX[activeTabRef.current];
+        const span = dragSpanRef.current;
+        const progress = Math.max(
+          0,
+          Math.min(TABS.length - 1, dragStartProgressRef.current - dx / span),
+        );
+        const delta = progress - currentIdx;
+        const springVelocity = -vx / span;
+
+        let targetIdx = currentIdx;
+        if (
+          (delta > SWIPE_PROGRESS_THRESHOLD || vx < -SWIPE_VELOCITY_THRESHOLD) &&
+          currentIdx < TABS.length - 1
+        ) {
+          targetIdx = currentIdx + 1;
+        } else if (
+          (delta < -SWIPE_PROGRESS_THRESHOLD || vx > SWIPE_VELOCITY_THRESHOLD) &&
+          currentIdx > 0
+        ) {
+          targetIdx = currentIdx - 1;
+        }
+
+        animateToTab(TABS[targetIdx], springVelocity);
       },
 
       onPanResponderTerminate: () => {
+        const mode = activeGestureModeRef.current;
+        activeGestureModeRef.current = "none";
+
+        if (mode === "pull") {
+          resetPullIndicator();
+          return;
+        }
+
         animateToTab(activeTabRef.current, 0);
       },
     }),
   ).current;
+
+  const interpolations = useMemo(() => {
+    const indicatorWidth = 28;
+    const x0 = screenWidth / 6 - indicatorWidth / 2;
+    const x1 = screenWidth / 2 - indicatorWidth / 2;
+    const x2 = (screenWidth * 5) / 6 - indicatorWidth / 2;
+
+    return {
+      notesOpacity: tabProgress.interpolate({
+        inputRange: [0, 0.8, 1, 2],
+        outputRange: [1, 0.12, 0, 0],
+        extrapolate: "clamp",
+      }),
+      tasksOpacity: tabProgress.interpolate({
+        inputRange: [0, 0.2, 1, 1.8, 2],
+        outputRange: [0, 0.12, 1, 0.12, 0],
+        extrapolate: "clamp",
+      }),
+      settingsOpacity: tabProgress.interpolate({
+        inputRange: [0, 1, 1.2, 2],
+        outputRange: [0, 0, 0.12, 1],
+        extrapolate: "clamp",
+      }),
+      notesX: tabProgress.interpolate({
+        inputRange: [0, 1, 2],
+        outputRange: [0, -slideDistance, -slideDistance],
+        extrapolate: "clamp",
+      }),
+      tasksX: tabProgress.interpolate({
+        inputRange: [0, 1, 2],
+        outputRange: [slideDistance, 0, -slideDistance],
+        extrapolate: "clamp",
+      }),
+      settingsX: tabProgress.interpolate({
+        inputRange: [0, 1, 2],
+        outputRange: [slideDistance, slideDistance, 0],
+        extrapolate: "clamp",
+      }),
+      navIndicatorX: tabProgress.interpolate({
+        inputRange: [0, 1, 2],
+        outputRange: [x0, x1, x2],
+        extrapolate: "clamp",
+      }),
+      pullOpacity: pullY.interpolate({
+        inputRange: [0, 14, PULL_TRIGGER_DY],
+        outputRange: [0, 0.6, 1],
+        extrapolate: "clamp",
+      }),
+      pullScale: pullY.interpolate({
+        inputRange: [0, PULL_TRIGGER_DY, PULL_MAX_VISUAL_DY],
+        outputRange: [0.82, 1.0, 1.06],
+        extrapolate: "clamp",
+      }),
+      pullTranslateY: pullY.interpolate({
+        inputRange: [0, PULL_MAX_VISUAL_DY],
+        outputRange: [-54, 18],
+        extrapolate: "clamp",
+      }),
+    };
+  }, [tabProgress, pullY, screenWidth, slideDistance]);
 
   // ------------------------------------------------
   // LOAD DATA
@@ -363,10 +586,13 @@ export default function App() {
 
     const initializeApp = async () => {
       try {
-        const [loadedNotes, loadedTasks] = await Promise.all([
-          loadNotes().catch(() => [] as NoteItem[]),
-          loadTasks().catch(() => [] as TaskItem[]),
-        ]);
+        const [loadedNotes, loadedTasks, loadedSettings, configured] =
+          await Promise.all([
+            loadNotes().catch(() => [] as NoteItem[]),
+            loadTasks().catch(() => [] as TaskItem[]),
+            loadSettings().catch(() => DEFAULT_SETTINGS),
+            hasEncryptedVault().catch(() => false),
+          ]);
 
         if (!isMounted) return;
 
@@ -374,6 +600,8 @@ export default function App() {
         lastPersistedTasksRef.current = loadedTasks;
         setNotes(loadedNotes);
         setTasks(loadedTasks);
+        setSettings(loadedSettings);
+        setVaultConfigured(configured);
       } finally {
         if (isMounted) {
           setIsLoaded(true);
@@ -389,7 +617,7 @@ export default function App() {
   }, []);
 
   // ------------------------------------------------
-  // SAVE DATA (DEBOUNCED + FLUSH ON BACKGROUND)
+  // SAVE DATA (DEBOUNCED + MANUAL + BACKGROUND FLUSH)
   // ------------------------------------------------
 
   const flushNotesSave = useCallback(() => {
@@ -438,16 +666,35 @@ export default function App() {
       });
   }, []);
 
+  const lockVault = useCallback(() => {
+    if (vaultSaveTimerRef.current) {
+      clearTimeout(vaultSaveTimerRef.current);
+      vaultSaveTimerRef.current = null;
+    }
+
+    const keys = vaultKeysRef.current;
+    const data = vaultDataRef.current;
+    if (keys) {
+      vaultSaveQueue.current = vaultSaveQueue.current
+        .catch(() => undefined)
+        .then(async () => {
+          await saveEncryptedVault(keys, data);
+        });
+    }
+
+    setVaultOpen(false);
+    setVaultData(EMPTY_VAULT_DATA);
+    setVaultSaveStatus("idle");
+    vaultKeysRef.current = null;
+  }, []);
+
   useEffect(() => {
     if (!isLoaded || notes === lastPersistedNotesRef.current) return;
 
     lastPersistedNotesRef.current = notes;
     pendingNotesRef.current = notes;
 
-    if (notesSaveTimerRef.current) {
-      clearTimeout(notesSaveTimerRef.current);
-    }
-
+    if (notesSaveTimerRef.current) clearTimeout(notesSaveTimerRef.current);
     notesSaveTimerRef.current = setTimeout(flushNotesSave, SAVE_DEBOUNCE_MS);
   }, [notes, isLoaded, flushNotesSave]);
 
@@ -457,72 +704,33 @@ export default function App() {
     lastPersistedTasksRef.current = tasks;
     pendingTasksRef.current = tasks;
 
-    if (tasksSaveTimerRef.current) {
-      clearTimeout(tasksSaveTimerRef.current);
-    }
-
+    if (tasksSaveTimerRef.current) clearTimeout(tasksSaveTimerRef.current);
     tasksSaveTimerRef.current = setTimeout(flushTasksSave, SAVE_DEBOUNCE_MS);
   }, [tasks, isLoaded, flushTasksSave]);
 
-  const showSaveToast = useCallback(
-    (nextStatus: "saved" | "error") => {
-      if (!isMountedRef.current) return;
-
-      if (saveFeedbackTimerRef.current) {
-        clearTimeout(saveFeedbackTimerRef.current);
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "background" || nextState === "inactive") {
+        flushNotesSave();
+        flushTasksSave();
+        if (vaultKeysRef.current) {
+          lockVault();
+        }
       }
+    });
 
-      setSaveStatus(nextStatus);
-      toastOpacity.stopAnimation();
-      toastTranslateY.stopAnimation();
-      toastOpacity.setValue(0);
-      toastTranslateY.setValue(12);
-
-      Animated.parallel([
-        Animated.timing(toastOpacity, {
-          toValue: 1,
-          duration: 160,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(toastTranslateY, {
-          toValue: 0,
-          duration: 160,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-      ]).start();
-
-      saveFeedbackTimerRef.current = setTimeout(() => {
-        Animated.parallel([
-          Animated.timing(toastOpacity, {
-            toValue: 0,
-            duration: 160,
-            easing: Easing.in(Easing.cubic),
-            useNativeDriver: true,
-          }),
-          Animated.timing(toastTranslateY, {
-            toValue: 10,
-            duration: 160,
-            easing: Easing.in(Easing.cubic),
-            useNativeDriver: true,
-          }),
-        ]).start(({ finished }) => {
-          if (finished && isMountedRef.current) {
-            setSaveStatus("idle");
-          }
-        });
-      }, SAVE_TOAST_DURATION_MS);
-    },
-    [toastOpacity, toastTranslateY],
-  );
+    return () => {
+      subscription.remove();
+      flushNotesSave();
+      flushTasksSave();
+    };
+  }, [flushNotesSave, flushTasksSave, lockVault]);
 
   const handleSaveAll = useCallback(async () => {
     if (notesSaveTimerRef.current) {
       clearTimeout(notesSaveTimerRef.current);
       notesSaveTimerRef.current = null;
     }
-
     if (tasksSaveTimerRef.current) {
       clearTimeout(tasksSaveTimerRef.current);
       tasksSaveTimerRef.current = null;
@@ -541,60 +749,164 @@ export default function App() {
     const notesWrite = new Promise<boolean>((resolve) => {
       notesSaveQueue.current = notesSaveQueue.current
         .catch(() => undefined)
-        .then(async () => {
-          const saved = await saveNotes(notesSnapshot);
-          if (!saved) {
-            console.warn("Notes could not be saved.");
-          }
-          resolve(saved);
-        })
-        .catch((error) => {
-          console.warn("Notes could not be saved:", error);
-          resolve(false);
-        });
+        .then(async () => resolve(await saveNotes(notesSnapshot)))
+        .catch(() => resolve(false));
     });
 
     const tasksWrite = new Promise<boolean>((resolve) => {
       tasksSaveQueue.current = tasksSaveQueue.current
         .catch(() => undefined)
-        .then(async () => {
-          const saved = await saveTasks(tasksSnapshot);
-          if (!saved) {
-            console.warn("Tasks could not be saved.");
-          }
-          resolve(saved);
-        })
-        .catch((error) => {
-          console.warn("Tasks could not be saved:", error);
-          resolve(false);
-        });
+        .then(async () => resolve(await saveTasks(tasksSnapshot)))
+        .catch(() => resolve(false));
     });
 
-    const [notesSaved, tasksSaved] = await Promise.all([
-      notesWrite,
-      tasksWrite,
-    ]);
+    const [notesOk, tasksOk] = await Promise.all([notesWrite, tasksWrite]);
+    const ok = notesOk && tasksOk;
 
-    showSaveToast(notesSaved && tasksSaved ? "saved" : "error");
-  }, [showSaveToast]);
-
-  useEffect(() => {
-    const subscription = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "background" || nextState === "inactive") {
-        flushNotesSave();
-        flushTasksSave();
-      }
-    });
-
-    return () => {
-      subscription.remove();
-      flushNotesSave();
-      flushTasksSave();
-    };
-  }, [flushNotesSave, flushTasksSave]);
+    setSaveStatus(ok ? "saved" : "error");
+    showToast(ok ? t.savedToast : t.saveErrorToast, ok ? "success" : "error");
+  }, [showToast, t.savedToast, t.saveErrorToast]);
 
   // ------------------------------------------------
-  // NOTE MODAL
+  // SETTINGS HANDLERS
+  // ------------------------------------------------
+
+  const handleChangeTheme = useCallback(
+    (mode: ThemeMode) => {
+      if (mode === settings.theme) return;
+
+      themeFlashOpacity.setValue(0.84);
+      Animated.timing(themeFlashOpacity, {
+        toValue: 1,
+        duration: 210,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+
+      const next: AppSettings = { ...settings, theme: mode };
+      setSettings(next);
+      void saveSettings(next);
+    },
+    [settings, themeFlashOpacity],
+  );
+
+  const handleChangeLanguage = useCallback(
+    (code: LanguageCode) => {
+      if (code === settings.language) return;
+      const next: AppSettings = { ...settings, language: code };
+      setSettings(next);
+      void saveSettings(next);
+    },
+    [settings],
+  );
+
+  // ------------------------------------------------
+  // SECRET VAULT HANDLERS
+  // ------------------------------------------------
+
+  const handleVaultSetup = useCallback(async (password: string) => {
+    const result = await setupEncryptedVault(password);
+    if (!result) return false;
+
+    vaultKeysRef.current = result.keys;
+    setVaultConfigured(true);
+    setVaultData(result.data);
+    setVaultAuthVisible(false);
+    setVaultOpen(true);
+    return true;
+  }, []);
+
+  const handleVaultUnlock = useCallback(async (password: string) => {
+    const result = await unlockEncryptedVault(password);
+    if (!result) return false;
+
+    vaultKeysRef.current = result.keys;
+    setVaultData(result.data);
+    setVaultAuthVisible(false);
+    setVaultOpen(true);
+    return true;
+  }, []);
+
+  const handleVaultPasswordChange = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      const result = await changeEncryptedVaultPassword(
+        currentPassword,
+        newPassword,
+      );
+      if (!result) return false;
+
+      if (vaultKeysRef.current) {
+        vaultKeysRef.current = result.keys;
+        setVaultData(result.data);
+      }
+
+      setVaultAuthVisible(false);
+      showToast(t.vaultPassUpdated, "success");
+      return true;
+    },
+    [showToast, t.vaultPassUpdated],
+  );
+
+  const persistVaultNow = useCallback(
+    async (showFeedback: boolean) => {
+      if (vaultSaveTimerRef.current) {
+        clearTimeout(vaultSaveTimerRef.current);
+        vaultSaveTimerRef.current = null;
+      }
+
+      const keys = vaultKeysRef.current;
+      const snapshot = vaultDataRef.current;
+      if (!keys) return;
+
+      if (showFeedback) setVaultSaveStatus("saving");
+
+      const ok = await new Promise<boolean>((resolve) => {
+        vaultSaveQueue.current = vaultSaveQueue.current
+          .catch(() => undefined)
+          .then(async () => resolve(await saveEncryptedVault(keys, snapshot)))
+          .catch(() => resolve(false));
+      });
+
+      if (!showFeedback || !isMountedRef.current) return;
+
+      setVaultSaveStatus(ok ? "saved" : "error");
+      showToast(
+        ok ? t.vaultSavedToast : t.saveErrorToast,
+        ok ? "success" : "error",
+      );
+
+      if (vaultSaveTimerUiRef.current)
+        clearTimeout(vaultSaveTimerUiRef.current);
+      vaultSaveTimerUiRef.current = setTimeout(() => {
+        if (isMountedRef.current) setVaultSaveStatus("idle");
+      }, TOAST_DURATION_MS);
+    },
+    [showToast, t.vaultSavedToast, t.saveErrorToast],
+  );
+
+  const handleUpdateVaultData = useCallback(
+    (updater: (prev: SecretVaultData) => SecretVaultData) => {
+      setVaultData((prev) => {
+        const next = updater(prev);
+        vaultDataRef.current = next;
+
+        if (vaultSaveTimerRef.current) clearTimeout(vaultSaveTimerRef.current);
+        vaultSaveTimerRef.current = setTimeout(() => {
+          void persistVaultNow(false);
+        }, SAVE_DEBOUNCE_MS);
+
+        return next;
+      });
+    },
+    [persistVaultNow],
+  );
+
+  const handleSaveVaultManual = useCallback(() => {
+    void persistVaultNow(true);
+  }, [persistVaultNow]);
+
+  // ------------------------------------------------
+  // NOTE MODAL & CRUD
   // ------------------------------------------------
 
   const closeNoteModal = useCallback(() => {
@@ -629,13 +941,12 @@ export default function App() {
 
       if (editingNote) {
         const targetId = editingNote.id;
-
-        setNotes((previousNotes) =>
-          previousNotes.map((note) =>
+        setNotes((prev) =>
+          prev.map((note) =>
             note.id === targetId
               ? {
                   ...note,
-                  title: cleanTitle || "Atsyz bellik",
+                  title: cleanTitle || t.untitledNote,
                   content: cleanContent,
                   category,
                   updatedAt: now,
@@ -644,43 +955,34 @@ export default function App() {
           ),
         );
       } else {
-        const newNote: NoteItem = {
+        const created: NoteItem = {
           id: createId(),
-          title: cleanTitle || "Atsyz bellik",
+          title: cleanTitle || t.untitledNote,
           content: cleanContent,
           category,
           completed: false,
           updatedAt: now,
         };
-
-        setNotes((previousNotes) => [newNote, ...previousNotes]);
+        setNotes((prev) => [created, ...prev]);
       }
 
       closeNoteModal();
     },
-    [editingNote, closeNoteModal],
+    [editingNote, closeNoteModal, t.untitledNote],
   );
 
-  // ------------------------------------------------
-  // NOTE ACTIONS
-  // ------------------------------------------------
-
   const handleToggleNoteComplete = useCallback((id: string) => {
-    setNotes((previousNotes) =>
-      previousNotes.map((note) =>
+    setNotes((prev) =>
+      prev.map((note) =>
         note.id === id
-          ? {
-              ...note,
-              completed: !note.completed,
-              updatedAt: Date.now(),
-            }
+          ? { ...note, completed: !note.completed, updatedAt: Date.now() }
           : note,
       ),
     );
   }, []);
 
   const handleDeleteNote = useCallback((id: string) => {
-    setNotes((previousNotes) => previousNotes.filter((note) => note.id !== id));
+    setNotes((prev) => prev.filter((note) => note.id !== id));
   }, []);
 
   // ------------------------------------------------
@@ -700,11 +1002,7 @@ export default function App() {
       if (selectedCategory !== "Ählisi" && note.category !== selectedCategory) {
         return false;
       }
-
-      if (!query) {
-        return true;
-      }
-
+      if (!query) return true;
       return (
         note.title.toLocaleLowerCase().includes(query) ||
         note.content.toLocaleLowerCase().includes(query)
@@ -713,46 +1011,50 @@ export default function App() {
   }, [notes, trimmedSearchQuery, selectedCategory]);
 
   // ------------------------------------------------
-  // TASK ACTIONS
+  // TASK HANDLERS
   // ------------------------------------------------
 
   const handleAddTask = useCallback((title: string) => {
     const cleanTitle = title.trim();
-
     if (!cleanTitle) return;
 
-    const newTask: TaskItem = {
+    const created: TaskItem = {
       id: createId(),
       title: cleanTitle,
       completed: false,
       createdAt: Date.now(),
     };
-
-    setTasks((previousTasks) => [newTask, ...previousTasks]);
+    setTasks((prev) => [created, ...prev]);
   }, []);
 
   const handleToggleTask = useCallback((id: string) => {
-    setTasks((previousTasks) =>
-      previousTasks.map((task) =>
+    setTasks((prev) =>
+      prev.map((task) =>
         task.id === id ? { ...task, completed: !task.completed } : task,
       ),
     );
   }, []);
 
   const handleDeleteTask = useCallback((id: string) => {
-    setTasks((previousTasks) => previousTasks.filter((task) => task.id !== id));
+    setTasks((prev) => prev.filter((task) => task.id !== id));
   }, []);
+
+  // ------------------------------------------------
+  // LIST RENDERERS
+  // ------------------------------------------------
 
   const renderNote = useCallback(
     ({ item }: { item: NoteItem }) => (
       <NoteCard
         item={item}
+        theme={theme}
+        t={t}
         onEdit={openEditModal}
         onToggleComplete={handleToggleNoteComplete}
         onDelete={handleDeleteNote}
       />
     ),
-    [openEditModal, handleToggleNoteComplete, handleDeleteNote],
+    [theme, t, openEditModal, handleToggleNoteComplete, handleDeleteNote],
   );
 
   const hasSearch = trimmedSearchQuery.length > 0;
@@ -760,40 +1062,26 @@ export default function App() {
   const emptyNotesState = useMemo(
     () => (
       <View style={styles.emptyContainer}>
-        <View style={styles.emptyIcon}>
+        <View
+          style={[styles.emptyIcon, { backgroundColor: theme.primarySoft }]}
+        >
           <Ionicons
-            name={hasSearch ? "search-outline" : "document-text-outline"}
-            size={28}
-            color={COLORS.primary}
+            name={hasSearch ? "search-outline" : "sparkles-outline"}
+            size={30}
+            color={theme.primary}
           />
         </View>
 
-        <Text style={styles.emptyTitle}>
-          {hasSearch ? "Netije tapylmady" : "Entek bellik ýok"}
+        <Text style={[styles.emptyTitle, { color: theme.title }]}>
+          {hasSearch ? t.emptySearchTitle : t.emptyNotesTitle}
         </Text>
 
-        <Text style={styles.emptyDescription}>
-          {hasSearch
-            ? "Başga söz bilen gözläp görüň."
-            : "Pikirleriňizi we möhüm maglumatlaryňyzy ýazmak üçin ilkinji belligiňizi dörediň."}
+        <Text style={[styles.emptyDescription, { color: theme.text }]}>
+          {hasSearch ? t.emptySearchDesc : t.emptyNotesDesc}
         </Text>
-
-        {!hasSearch && (
-          <Pressable
-            style={({ pressed }) => [
-              styles.emptyButton,
-              pressed && styles.pressedScale,
-            ]}
-            onPress={openNewNoteModal}
-          >
-            <Ionicons name="add" size={18} color={COLORS.white} />
-
-            <Text style={styles.emptyButtonText}>Täze bellik</Text>
-          </Pressable>
-        )}
       </View>
     ),
-    [hasSearch, openNewNoteModal],
+    [hasSearch, theme, t],
   );
 
   const handleSelectNotesTab = useCallback(
@@ -804,66 +1092,59 @@ export default function App() {
     () => animateToTab("tasks"),
     [animateToTab],
   );
-
-  // ------------------------------------------------
-  // NOTES SCREEN (MEMOIZED SO TAB SWITCHES SKIP RE-RENDER)
-  // ------------------------------------------------
+  const handleSelectSettingsTab = useCallback(
+    () => animateToTab("settings"),
+    [animateToTab],
+  );
 
   const notesScreenContent = useMemo(
     () => (
       <>
         <View style={styles.header}>
-          <View>
-            <Text style={styles.eyebrow}>ŞAHSY IŞGIŇI GURAMA</Text>
-
-            <Text style={styles.heading}>Bellikler</Text>
-
-            <Text style={styles.headerSubtitle}>
-              Pikirleriňi bir ýerde jemle.
+          <View style={styles.headerTextBlock}>
+            <Text style={[styles.eyebrow, { color: theme.primary }]}>
+              {t.notesEyebrow}
+            </Text>
+            <Text style={[styles.heading, { color: theme.title }]}>
+              {t.notesHeading}
+            </Text>
+            <Text style={[styles.headerSubtitle, { color: theme.text }]}>
+              {t.notesSubtitle}
             </Text>
           </View>
 
-          <View style={styles.headerActions}>
-            <SaveButton status={saveStatus} onPress={handleSaveAll} />
-
-            <Pressable
-              style={({ pressed }) => [
-                styles.addButton,
-                pressed && styles.pressedScale,
-              ]}
-              onPress={openNewNoteModal}
-            >
-              <Ionicons name="add" size={21} color={COLORS.white} />
-
-              <Text style={styles.addButtonText}>Täze</Text>
-            </Pressable>
+          <View
+            style={[styles.headerBadge, { backgroundColor: theme.primarySoft }]}
+          >
+            <Ionicons name="sparkles" size={20} color={theme.primary} />
           </View>
         </View>
 
         {/* Search */}
-
-        <View style={styles.searchBox}>
-          <Ionicons name="search-outline" size={19} color={COLORS.muted} />
-
+        <View
+          style={[
+            styles.searchBox,
+            { backgroundColor: theme.surface, borderColor: theme.border },
+          ]}
+        >
+          <Ionicons name="search-outline" size={18} color={theme.muted} />
           <TextInput
-            style={styles.searchInput}
-            placeholder="Belliklerden gözle..."
-            placeholderTextColor={COLORS.muted}
+            style={[styles.searchInput, { color: theme.title }]}
+            placeholder={t.searchPlaceholder}
+            placeholderTextColor={theme.muted}
             value={searchQuery}
             onChangeText={setSearchQuery}
             returnKeyType="search"
             autoCorrect={false}
           />
-
           {!!searchQuery && (
             <Pressable onPress={() => setSearchQuery("")} hitSlop={8}>
-              <Ionicons name="close-circle" size={19} color={COLORS.muted} />
+              <Ionicons name="close-circle" size={18} color={theme.muted} />
             </Pressable>
           )}
         </View>
 
         {/* Categories */}
-
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -872,6 +1153,10 @@ export default function App() {
         >
           {FILTER_CATEGORIES.map((category) => {
             const isActive = selectedCategory === category;
+            const label =
+              category === "Ählisi"
+                ? t.allCategories
+                : t.categoryLabels[category];
 
             return (
               <Pressable
@@ -879,17 +1164,20 @@ export default function App() {
                 onPress={() => setSelectedCategory(category)}
                 style={({ pressed }) => [
                   styles.categoryChip,
-                  isActive && styles.categoryChipActive,
+                  {
+                    backgroundColor: isActive ? theme.primary : theme.surface,
+                    borderColor: isActive ? theme.primary : theme.border,
+                  },
                   pressed && styles.pressedChip,
                 ]}
               >
                 <Text
                   style={[
                     styles.categoryChipText,
-                    isActive && styles.categoryChipTextActive,
+                    { color: isActive ? theme.white : theme.text },
                   ]}
                 >
-                  {category}
+                  {label}
                 </Text>
               </Pressable>
             );
@@ -897,15 +1185,20 @@ export default function App() {
         </ScrollView>
 
         {/* List heading */}
-
         <View style={styles.listHeader}>
-          <Text style={styles.listHeaderTitle}>Ähli bellikler</Text>
-
-          <Text style={styles.listCount}>{filteredNotes.length} sany</Text>
+          <Text style={[styles.listHeaderTitle, { color: theme.title }]}>
+            {t.allNotesTitle}
+          </Text>
+          <View
+            style={[styles.countBadge, { backgroundColor: theme.primarySoft }]}
+          >
+            <Text style={[styles.listCount, { color: theme.primary }]}>
+              {filteredNotes.length} {t.countSuffix}
+            </Text>
+          </View>
         </View>
 
-        {/* Notes */}
-
+        {/* Notes list */}
         <Animated.View
           style={[
             styles.notesListWrapper,
@@ -932,9 +1225,40 @@ export default function App() {
             removeClippedSubviews={Platform.OS === "android"}
           />
         </Animated.View>
+
+        {/* Bottom Ergonomic Action Dock (Save + Prominent New Note FAB) */}
+        <View style={styles.bottomActionDock}>
+          <SaveButton
+            status={saveStatus}
+            onPress={handleSaveAll}
+            theme={theme}
+            variant="pill"
+            label={t.saveAllBtn}
+            accessibilityLabel={t.saveAllA11y}
+          />
+
+          <Pressable
+            style={({ pressed }) => [
+              styles.primaryFab,
+              {
+                backgroundColor: theme.primary,
+                shadowColor: theme.primary,
+              },
+              pressed && styles.pressedScale,
+            ]}
+            onPress={openNewNoteModal}
+          >
+            <Ionicons name="add" size={22} color={theme.white} />
+            <Text style={[styles.primaryFabText, { color: theme.white }]}>
+              {t.newNoteBtn}
+            </Text>
+          </Pressable>
+        </View>
       </>
     ),
     [
+      theme,
+      t,
       filteredNotes,
       searchQuery,
       selectedCategory,
@@ -954,23 +1278,26 @@ export default function App() {
 
   if (!isLoaded) {
     return (
-      <SafeAreaView style={styles.loadingContainer}>
-        <StatusBar
-          barStyle="dark-content"
-          backgroundColor={COLORS.background}
-        />
-
-        <View style={styles.loadingLogo}>
-          <Ionicons name="leaf-outline" size={30} color={COLORS.primary} />
+      <SafeAreaView
+        style={[
+          styles.loadingContainer,
+          { backgroundColor: theme.background },
+        ]}
+      >
+        <StatusBar barStyle={theme.statusBarStyle} />
+        <View
+          style={[styles.loadingLogo, { backgroundColor: theme.primarySoft }]}
+        >
+          <Ionicons name="sparkles" size={30} color={theme.primary} />
         </View>
-
         <ActivityIndicator
           size="small"
-          color={COLORS.primary}
+          color={theme.primary}
           style={styles.loadingIndicator}
         />
-
-        <Text style={styles.loadingText}>Maglumatlar ýüklenýär...</Text>
+        <Text style={[styles.loadingText, { color: theme.text }]}>
+          {t.loading}
+        </Text>
       </SafeAreaView>
     );
   }
@@ -980,159 +1307,316 @@ export default function App() {
   // ------------------------------------------------
 
   const isNotesActive = activeTab === "notes";
+  const isTasksActive = activeTab === "tasks";
+  const isSettingsActive = activeTab === "settings";
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={COLORS.background} />
+    <SafeAreaView
+      style={[styles.container, { backgroundColor: theme.background }]}
+    >
+      <StatusBar barStyle={theme.statusBarStyle} />
 
-      <View style={styles.screenViewport} {...panResponder.panHandlers}>
-        <Animated.View
-          pointerEvents={isNotesActive ? "auto" : "none"}
-          accessibilityElementsHidden={!isNotesActive}
-          importantForAccessibility={
-            isNotesActive ? "auto" : "no-hide-descendants"
-          }
+      {/* Subtle ambient background glow orbs */}
+      <View
+        pointerEvents="none"
+        style={[styles.bgGlowTop, { backgroundColor: theme.primaryGlow }]}
+      />
+      <View
+        pointerEvents="none"
+        style={[styles.bgGlowSide, { backgroundColor: theme.accentSoft }]}
+      />
+
+      {/* Animated pull-down Secret Vault reveal pill */}
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.pullVaultPill,
+          {
+            backgroundColor: isPullReady ? theme.vaultPrimary : theme.glass,
+            borderColor: theme.vaultBorder,
+            shadowColor: theme.vaultPrimary,
+            opacity: interpolations.pullOpacity,
+            transform: [
+              { translateY: interpolations.pullTranslateY },
+              { scale: interpolations.pullScale },
+            ],
+          },
+        ]}
+      >
+        <Ionicons
+          name={isPullReady ? "lock-open" : "lock-closed"}
+          size={16}
+          color={isPullReady ? theme.white : theme.vaultPrimary}
+        />
+        <Text
           style={[
-            styles.pageLayer,
-            isNotesActive ? styles.activeLayer : styles.inactiveLayer,
-            {
-              opacity: notesOpacity,
-              transform: [{ translateX: notesTranslateX }],
-            },
+            styles.pullVaultText,
+            { color: isPullReady ? theme.white : theme.title },
           ]}
         >
-          {notesScreenContent}
-        </Animated.View>
+          {isPullReady ? t.releaseVaultHint : t.pullVaultHint}
+        </Text>
+      </Animated.View>
 
-        <Animated.View
-          pointerEvents={!isNotesActive ? "auto" : "none"}
-          accessibilityElementsHidden={isNotesActive}
-          importantForAccessibility={
-            !isNotesActive ? "auto" : "no-hide-descendants"
-          }
-          style={[
-            styles.pageLayer,
-            !isNotesActive ? styles.activeLayer : styles.inactiveLayer,
-            {
-              opacity: tasksOpacity,
-              transform: [{ translateX: tasksTranslateX }],
-            },
-          ]}
-        >
-          <TasksView
-            tasks={tasks}
-            onAddTask={handleAddTask}
-            onToggleTask={handleToggleTask}
-            onDeleteTask={handleDeleteTask}
-            saveStatus={saveStatus}
-            onSaveAll={handleSaveAll}
-          />
-        </Animated.View>
-
-        {(saveStatus === "saved" || saveStatus === "error") && (
-          <Animated.View
-            pointerEvents="none"
-            accessibilityLiveRegion="polite"
+      {/* Main content area with combined swipe + pull-down gestures */}
+      <Animated.View
+        style={[styles.flex, { opacity: themeFlashOpacity }]}
+        {...panResponder.panHandlers}
+      >
+        {/* Subtle top grabber bar hinting pull-down Secret Vault */}
+        <View style={styles.topGrabberRow}>
+          <View
             style={[
-              styles.saveToast,
-              saveStatus === "error" && styles.saveToastError,
+              styles.topGrabber,
+              { backgroundColor: theme.border },
+            ]}
+          />
+        </View>
+
+        <View style={styles.screenViewport}>
+          {/* Notes layer */}
+          <Animated.View
+            pointerEvents={isNotesActive ? "auto" : "none"}
+            accessibilityElementsHidden={!isNotesActive}
+            importantForAccessibility={
+              isNotesActive ? "auto" : "no-hide-descendants"
+            }
+            style={[
+              styles.pageLayer,
               {
-                opacity: toastOpacity,
-                transform: [{ translateY: toastTranslateY }],
+                opacity: interpolations.notesOpacity,
+                transform: [{ translateX: interpolations.notesX }],
+                zIndex: isNotesActive ? 1 : 0,
               },
             ]}
           >
-            <Ionicons
-              name={
-                saveStatus === "error"
-                  ? "alert-circle-outline"
-                  : "checkmark-circle-outline"
-              }
-              size={17}
-              color={saveStatus === "error" ? COLORS.danger : COLORS.primary}
-            />
+            {notesScreenContent}
+          </Animated.View>
 
-            <Text
+          {/* Tasks layer */}
+          <Animated.View
+            pointerEvents={isTasksActive ? "auto" : "none"}
+            accessibilityElementsHidden={!isTasksActive}
+            importantForAccessibility={
+              isTasksActive ? "auto" : "no-hide-descendants"
+            }
+            style={[
+              styles.pageLayer,
+              {
+                opacity: interpolations.tasksOpacity,
+                transform: [{ translateX: interpolations.tasksX }],
+                zIndex: isTasksActive ? 1 : 0,
+              },
+            ]}
+          >
+            <TasksView
+              tasks={tasks}
+              theme={theme}
+              t={t}
+              onAddTask={handleAddTask}
+              onToggleTask={handleToggleTask}
+              onDeleteTask={handleDeleteTask}
+              saveStatus={saveStatus}
+              onSaveAll={handleSaveAll}
+            />
+          </Animated.View>
+
+          {/* Settings layer */}
+          <Animated.View
+            pointerEvents={isSettingsActive ? "auto" : "none"}
+            accessibilityElementsHidden={!isSettingsActive}
+            importantForAccessibility={
+              isSettingsActive ? "auto" : "no-hide-descendants"
+            }
+            style={[
+              styles.pageLayer,
+              {
+                opacity: interpolations.settingsOpacity,
+                transform: [{ translateX: interpolations.settingsX }],
+                zIndex: isSettingsActive ? 1 : 0,
+              },
+            ]}
+          >
+            <SettingsView
+              theme={theme}
+              t={t}
+              themeMode={settings.theme}
+              language={settings.language}
+              notesCount={notes.length}
+              tasksCount={tasks.length}
+              vaultConfigured={vaultConfigured}
+              saveStatus={saveStatus}
+              onChangeTheme={handleChangeTheme}
+              onChangeLanguage={handleChangeLanguage}
+              onOpenVault={handleOpenVaultFromSettings}
+              onChangeVaultPassword={handleChangeVaultPassFromSettings}
+              onSaveAll={handleSaveAll}
+            />
+          </Animated.View>
+
+          {/* Floating Toast */}
+          {!!toastMessage && (
+            <Animated.View
+              pointerEvents="none"
+              accessibilityLiveRegion="polite"
               style={[
-                styles.saveToastText,
-                saveStatus === "error" && styles.saveToastTextError,
+                styles.toast,
+                {
+                  backgroundColor:
+                    toastKind === "error" ? theme.dangerSoft : theme.glass,
+                  borderColor:
+                    toastKind === "error" ? theme.danger : theme.primary,
+                  shadowColor: theme.shadowColor,
+                  opacity: toastOpacity,
+                  transform: [{ translateY: toastTranslateY }],
+                },
               ]}
             >
-              {saveStatus === "error"
-                ? "Ýatda saklamakda ýalňyşlyk"
-                : "Bellikler we ýumuşlar saklandy"}
-            </Text>
-          </Animated.View>
-        )}
-      </View>
+              <Ionicons
+                name={
+                  toastKind === "error"
+                    ? "alert-circle"
+                    : "checkmark-circle"
+                }
+                size={18}
+                color={toastKind === "error" ? theme.danger : theme.success}
+              />
+              <Text
+                style={[
+                  styles.toastText,
+                  {
+                    color:
+                      toastKind === "error" ? theme.danger : theme.title,
+                  },
+                ]}
+              >
+                {toastMessage}
+              </Text>
+            </Animated.View>
+          )}
+        </View>
+      </Animated.View>
 
-      {/* Bottom navigation */}
-
-      <View style={styles.navBar}>
+      {/* Bottom 3-Tab Navigation Bar */}
+      <View
+        style={[
+          styles.navBar,
+          {
+            backgroundColor: theme.navBar,
+            borderTopColor: theme.border,
+          },
+        ]}
+      >
         <Animated.View
           style={[
             styles.navIndicator,
-            { transform: [{ translateX: navIndicatorTranslateX }] },
+            {
+              backgroundColor: theme.primary,
+              transform: [{ translateX: interpolations.navIndicatorX }],
+            },
           ]}
         />
 
         <Pressable
-          style={({ pressed }) => [
-            styles.navItem,
-            pressed && styles.pressedNav,
-          ]}
+          style={({ pressed }) => [styles.navItem, pressed && styles.pressedNav]}
           onPress={handleSelectNotesTab}
         >
           <Ionicons
-            name={
-              activeTab === "notes" ? "document-text" : "document-text-outline"
-            }
-            size={22}
-            color={activeTab === "notes" ? COLORS.primary : COLORS.muted}
+            name={isNotesActive ? "document-text" : "document-text-outline"}
+            size={21}
+            color={isNotesActive ? theme.primary : theme.muted}
           />
-
           <Text
             style={[
               styles.navLabel,
-              activeTab === "notes" && styles.navLabelActive,
+              {
+                color: isNotesActive ? theme.primary : theme.muted,
+                fontWeight: isNotesActive ? "800" : "600",
+              },
             ]}
           >
-            Bellikler
+            {t.tabNotes}
           </Text>
         </Pressable>
 
         <Pressable
-          style={({ pressed }) => [
-            styles.navItem,
-            pressed && styles.pressedNav,
-          ]}
+          style={({ pressed }) => [styles.navItem, pressed && styles.pressedNav]}
           onPress={handleSelectTasksTab}
         >
           <Ionicons
-            name={activeTab === "tasks" ? "checkbox" : "checkbox-outline"}
-            size={22}
-            color={activeTab === "tasks" ? COLORS.primary : COLORS.muted}
+            name={isTasksActive ? "checkbox" : "checkbox-outline"}
+            size={21}
+            color={isTasksActive ? theme.primary : theme.muted}
           />
-
           <Text
             style={[
               styles.navLabel,
-              activeTab === "tasks" && styles.navLabelActive,
+              {
+                color: isTasksActive ? theme.primary : theme.muted,
+                fontWeight: isTasksActive ? "800" : "600",
+              },
             ]}
           >
-            Ýumuşlar
+            {t.tabTasks}
+          </Text>
+        </Pressable>
+
+        <Pressable
+          style={({ pressed }) => [styles.navItem, pressed && styles.pressedNav]}
+          onPress={handleSelectSettingsTab}
+        >
+          <Ionicons
+            name={isSettingsActive ? "settings" : "settings-outline"}
+            size={21}
+            color={isSettingsActive ? theme.primary : theme.muted}
+          />
+          <Text
+            style={[
+              styles.navLabel,
+              {
+                color: isSettingsActive ? theme.primary : theme.muted,
+                fontWeight: isSettingsActive ? "800" : "600",
+              },
+            ]}
+          >
+            {t.tabSettings}
           </Text>
         </Pressable>
       </View>
 
       {/* Note editor modal */}
-
       <NoteEditorModal
         visible={modalVisible}
         editingNote={editingNote}
         defaultCategory={defaultNoteCategory}
+        theme={theme}
+        t={t}
         onSave={handleSaveNote}
         onClose={closeNoteModal}
+      />
+
+      {/* Blurred Transparent Secret Vault Auth Overlay */}
+      <VaultAuthModal
+        visible={vaultAuthVisible}
+        mode={vaultAuthMode}
+        theme={theme}
+        t={t}
+        onSetup={handleVaultSetup}
+        onUnlock={handleVaultUnlock}
+        onChangePassword={handleVaultPasswordChange}
+        onClose={() => setVaultAuthVisible(false)}
+      />
+
+      {/* Encrypted Secret Vault Workspace */}
+      <SecretVaultModal
+        visible={vaultOpen}
+        data={vaultData}
+        theme={theme}
+        t={t}
+        saveStatus={vaultSaveStatus}
+        onUpdateData={handleUpdateVaultData}
+        onSaveVault={handleSaveVaultManual}
+        onLock={lockVault}
       />
     </SafeAreaView>
   );
@@ -1143,9 +1627,68 @@ export default function App() {
 // --------------------------------------------------
 
 const styles = StyleSheet.create({
+  flex: {
+    flex: 1,
+  },
+
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
+    paddingTop: Platform.OS === "android" ? StatusBar.currentHeight ?? 0 : 0,
+  },
+
+  bgGlowTop: {
+    position: "absolute",
+    top: -120,
+    right: -70,
+    width: 260,
+    height: 260,
+    borderRadius: 130,
+    opacity: 0.32,
+  },
+
+  bgGlowSide: {
+    position: "absolute",
+    top: 240,
+    left: -100,
+    width: 220,
+    height: 220,
+    borderRadius: 110,
+    opacity: 0.5,
+  },
+
+  topGrabberRow: {
+    alignItems: "center",
+    paddingTop: 6,
+    paddingBottom: 2,
+  },
+
+  topGrabber: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+  },
+
+  pullVaultPill: {
+    position: "absolute",
+    top: Platform.OS === "android" ? (StatusBar.currentHeight ?? 12) + 8 : 48,
+    alignSelf: "center",
+    zIndex: 50,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 999,
+    borderWidth: 1,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.25,
+    shadowRadius: 16,
+    elevation: 10,
+  },
+
+  pullVaultText: {
+    fontSize: 12.5,
+    fontWeight: "700",
   },
 
   screenViewport: {
@@ -1161,34 +1704,23 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     paddingHorizontal: 20,
-    paddingTop: 14,
-  },
-
-  activeLayer: {
-    zIndex: 1,
-  },
-
-  inactiveLayer: {
-    zIndex: 0,
+    paddingTop: 8,
   },
 
   // Loading
-
   loadingContainer: {
     flex: 1,
-    backgroundColor: COLORS.background,
     alignItems: "center",
     justifyContent: "center",
   },
 
   loadingLogo: {
-    width: 64,
-    height: 64,
-    borderRadius: 20,
-    backgroundColor: COLORS.primarySoft,
+    width: 68,
+    height: 68,
+    borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 22,
+    marginBottom: 20,
   },
 
   loadingIndicator: {
@@ -1196,90 +1728,70 @@ const styles = StyleSheet.create({
   },
 
   loadingText: {
-    color: COLORS.text,
     fontSize: 14,
+    fontWeight: "600",
   },
 
   // Header
-
   header: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 22,
+    marginBottom: 16,
+  },
+
+  headerTextBlock: {
+    flex: 1,
   },
 
   eyebrow: {
-    color: COLORS.primary,
     fontSize: 10,
     fontWeight: "800",
-    letterSpacing: 1.5,
-    marginBottom: 7,
+    letterSpacing: 1.6,
+    marginBottom: 5,
   },
 
   heading: {
-    color: COLORS.title,
-    fontSize: 30,
+    fontSize: 28,
     fontWeight: "800",
     letterSpacing: -0.8,
   },
 
   headerSubtitle: {
-    color: COLORS.text,
     fontSize: 13,
-    marginTop: 5,
+    marginTop: 4,
   },
 
-  headerActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-
-  addButton: {
-    flexDirection: "row",
+  headerBadge: {
+    width: 46,
+    height: 46,
+    borderRadius: 15,
     alignItems: "center",
     justifyContent: "center",
-    gap: 5,
-    backgroundColor: COLORS.primary,
-    paddingHorizontal: 15,
-    height: 42,
-    borderRadius: 12,
-  },
-
-  addButtonText: {
-    color: COLORS.white,
-    fontSize: 13,
-    fontWeight: "700",
   },
 
   // Search
-
   searchBox: {
     height: 48,
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 13,
+    borderRadius: 15,
     paddingHorizontal: 14,
     gap: 10,
-    marginBottom: 17,
+    marginBottom: 13,
   },
 
   searchInput: {
     flex: 1,
     height: "100%",
-    color: COLORS.title,
     fontSize: 14,
   },
 
   // Categories
-
   categoryScroll: {
     maxHeight: 39,
-    marginBottom: 22,
+    marginBottom: 14,
   },
 
   categoryList: {
@@ -1292,61 +1804,49 @@ const styles = StyleSheet.create({
   categoryChip: {
     paddingHorizontal: 15,
     height: 35,
-    borderRadius: 10,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-
-  categoryChipActive: {
-    backgroundColor: COLORS.primary,
-    borderColor: COLORS.primary,
   },
 
   categoryChipText: {
-    color: COLORS.text,
-    fontSize: 12,
-    fontWeight: "600",
-  },
-
-  categoryChipTextActive: {
-    color: COLORS.white,
+    fontSize: 12.5,
+    fontWeight: "700",
   },
 
   // List header
-
   listHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 12,
+    marginBottom: 10,
   },
 
   listHeaderTitle: {
-    color: COLORS.title,
     fontSize: 15,
     fontWeight: "800",
+    letterSpacing: -0.2,
+  },
+
+  countBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
   },
 
   listCount: {
-    color: COLORS.muted,
-    fontSize: 12,
-    fontWeight: "600",
+    fontSize: 11.5,
+    fontWeight: "700",
   },
-
-  // Note cards
 
   notesListWrapper: {
     flex: 1,
   },
 
   listContent: {
-    paddingBottom: 24,
+    paddingBottom: 92,
   },
-
-  // Empty state
 
   emptyListContent: {
     flexGrow: 1,
@@ -1357,61 +1857,95 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 25,
-    paddingBottom: 60,
+    paddingBottom: 80,
   },
 
   emptyIcon: {
-    width: 64,
-    height: 64,
-    borderRadius: 20,
-    backgroundColor: COLORS.primarySoft,
+    width: 68,
+    height: 68,
+    borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 17,
+    marginBottom: 16,
   },
 
   emptyTitle: {
-    color: COLORS.title,
     fontSize: 17,
     fontWeight: "800",
-    marginBottom: 7,
+    marginBottom: 6,
   },
 
   emptyDescription: {
-    color: COLORS.text,
     fontSize: 13,
     lineHeight: 20,
     textAlign: "center",
     maxWidth: 270,
   },
 
-  emptyButton: {
+  // Bottom Ergonomic Action Dock
+  bottomActionDock: {
+    position: "absolute",
+    left: 20,
+    right: 20,
+    bottom: 12,
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    backgroundColor: COLORS.primary,
-    paddingHorizontal: 16,
-    paddingVertical: 11,
-    borderRadius: 11,
-    marginTop: 19,
+    gap: 10,
   },
 
-  emptyButtonText: {
-    color: COLORS.white,
+  primaryFab: {
+    flex: 1,
+    height: 50,
+    borderRadius: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.30,
+    shadowRadius: 16,
+    elevation: 6,
+  },
+
+  primaryFabText: {
+    fontSize: 14.5,
+    fontWeight: "800",
+    letterSpacing: -0.1,
+  },
+
+  // Floating toast
+  toast: {
+    position: "absolute",
+    left: 20,
+    right: 20,
+    bottom: 72,
+    zIndex: 25,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    borderRadius: 14,
+    borderWidth: 1,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.18,
+    shadowRadius: 16,
+    elevation: 8,
+  },
+
+  toastText: {
     fontSize: 13,
     fontWeight: "700",
   },
 
-  // Bottom navigation
-
+  // Bottom 3-tab Navigation Bar
   navBar: {
-    height: 65,
+    height: 68,
     flexDirection: "row",
-    backgroundColor: COLORS.surface,
     borderTopWidth: 1,
-    borderTopColor: COLORS.border,
     paddingTop: 8,
-    paddingBottom: Platform.OS === "ios" ? 5 : 7,
+    paddingBottom: Platform.OS === "ios" ? 6 : 8,
     position: "relative",
   },
 
@@ -1419,18 +1953,11 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    gap: 3,
+    gap: 4,
   },
 
   navLabel: {
-    color: COLORS.muted,
     fontSize: 11,
-    fontWeight: "600",
-  },
-
-  navLabelActive: {
-    color: COLORS.primary,
-    fontWeight: "800",
   },
 
   navIndicator: {
@@ -1440,11 +1967,10 @@ const styles = StyleSheet.create({
     width: 28,
     height: 3,
     borderRadius: 2,
-    backgroundColor: COLORS.primary,
   },
 
   pressedScale: {
-    opacity: 0.85,
+    opacity: 0.88,
     transform: [{ scale: 0.96 }],
   },
 
@@ -1454,40 +1980,7 @@ const styles = StyleSheet.create({
   },
 
   pressedNav: {
-    opacity: 0.65,
+    opacity: 0.68,
     transform: [{ scale: 0.94 }],
-  },
-
-  saveToast: {
-    position: "absolute",
-    left: 20,
-    right: 20,
-    bottom: 14,
-    zIndex: 10,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    borderRadius: 12,
-    backgroundColor: COLORS.primarySoft,
-    borderWidth: 1,
-    borderColor: COLORS.primary,
-  },
-
-  saveToastError: {
-    backgroundColor: "#F9EEEE",
-    borderColor: COLORS.danger,
-  },
-
-  saveToastText: {
-    color: COLORS.primaryDark,
-    fontSize: 13,
-    fontWeight: "700",
-  },
-
-  saveToastTextError: {
-    color: COLORS.danger,
   },
 });
