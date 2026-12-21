@@ -1,6 +1,6 @@
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { NoteItem, TaskItem } from "../types/todo";
+import { CATEGORIES, CategoryType, NoteItem, TaskItem } from "../types/todo";
 
 // --------------------------------------------------
 // Storage configuration
@@ -33,12 +33,13 @@ async function readStorage<T>(
             return [];
         }
 
-        if (!parsed.every(validator)) {
+        const validItems = parsed.filter(validator);
+
+        if (validItems.length !== parsed.length) {
             console.warn(`Invalid stored data detected: ${key}`);
-            return [];
         }
 
-        return parsed;
+        return validItems;
     } catch (error) {
         console.error(`Storage read error [${key}]:`, error);
         return [];
@@ -59,6 +60,12 @@ async function writeStorage<T>(key: string, data: T[]): Promise<boolean> {
 // Data validators
 // --------------------------------------------------
 
+const CATEGORY_SET = new Set<string>(CATEGORIES);
+
+function isCategoryType(value: unknown): value is CategoryType {
+    return typeof value === "string" && CATEGORY_SET.has(value);
+}
+
 function isNoteItem(data: unknown): data is NoteItem {
     if (!data || typeof data !== "object") {
         return false;
@@ -70,9 +77,10 @@ function isNoteItem(data: unknown): data is NoteItem {
         typeof item.id === "string" &&
         typeof item.title === "string" &&
         typeof item.content === "string" &&
-        typeof item.category === "string" &&
+        isCategoryType(item.category) &&
         typeof item.completed === "boolean" &&
-        typeof item.updatedAt === "string"
+        typeof item.updatedAt === "number" &&
+        Number.isFinite(item.updatedAt)
     );
 }
 
@@ -86,7 +94,9 @@ function isTaskItem(data: unknown): data is TaskItem {
     return (
         typeof item.id === "string" &&
         typeof item.title === "string" &&
-        typeof item.completed === "boolean"
+        typeof item.completed === "boolean" &&
+        typeof item.createdAt === "number" &&
+        Number.isFinite(item.createdAt)
     );
 }
 

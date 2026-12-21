@@ -1,11 +1,14 @@
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Animated,
+  Easing,
   View,
   Text,
   TextInput,
   TouchableOpacity,
   FlatList,
+  Platform,
   StyleSheet,
   Keyboard,
 } from "react-native";
@@ -44,14 +47,179 @@ const FILTERS: {
   { key: "completed", label: "Tamamlanan" },
 ];
 
-export const TasksView: React.FC<Props> = ({
+const EMPTY_STATES = {
+  all: {
+    icon: "clipboard-outline" as const,
+    title: "Entäk ýumuş ýok",
+    description: "Täze ýumuş goşup, günüňi meýilleşdir.",
+  },
+  active: {
+    icon: "checkmark-done-outline" as const,
+    title: "Ähli işler tamam!",
+    description: "Häzirlikçe ýerine ýetirilmeli ýumuş ýok.",
+  },
+  completed: {
+    icon: "hourglass-outline" as const,
+    title: "Entäk tamamlanan ýok",
+    description: "Ýumuşlaryňy ýerine ýetireniňde olar şu ýerde peýda bolar.",
+  },
+};
+
+const keyExtractor = (item: TaskItem) => item.id;
+
+interface TaskRowProps {
+  item: TaskItem;
+  onToggleTask: (id: string) => void;
+  onDeleteTask: (id: string) => void;
+}
+
+const TaskRow = React.memo(function TaskRow({
+  item,
+  onToggleTask,
+  onDeleteTask,
+}: TaskRowProps) {
+  const rowOpacity = useRef(new Animated.Value(1)).current;
+  const rowTranslateX = useRef(new Animated.Value(0)).current;
+  const checkScale = useRef(new Animated.Value(1)).current;
+  const isDeletingRef = useRef(false);
+  const prevCompletedRef = useRef(item.completed);
+
+  useEffect(() => {
+    if (prevCompletedRef.current === item.completed) return;
+    prevCompletedRef.current = item.completed;
+
+    checkScale.setValue(0.76);
+    Animated.spring(checkScale, {
+      toValue: 1,
+      stiffness: 420,
+      damping: 22,
+      mass: 0.7,
+      useNativeDriver: true,
+    }).start();
+  }, [item.completed, checkScale]);
+
+  const handleDeletePress = useCallback(() => {
+    if (isDeletingRef.current) return;
+    isDeletingRef.current = true;
+
+    Animated.parallel([
+      Animated.timing(rowOpacity, {
+        toValue: 0,
+        duration: 140,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(rowTranslateX, {
+        toValue: 28,
+        duration: 140,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start(({ finished }) => {
+      if (finished) {
+        onDeleteTask(item.id);
+      } else {
+        isDeletingRef.current = false;
+      }
+    });
+  }, [item.id, onDeleteTask, rowOpacity, rowTranslateX]);
+
+  return (
+    <Animated.View
+      style={[
+        styles.taskCard,
+        {
+          opacity: rowOpacity,
+          transform: [{ translateX: rowTranslateX }],
+        },
+      ]}
+    >
+      <TouchableOpacity
+        style={styles.taskLeft}
+        onPress={() => onToggleTask(item.id)}
+        activeOpacity={0.7}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: item.completed }}
+        accessibilityLabel={`${item.title}, ýagdaýyny üýtget`}
+      >
+        <Animated.View
+          style={[
+            styles.checkbox,
+            item.completed && styles.checkboxCompleted,
+            { transform: [{ scale: checkScale }] },
+          ]}
+        >
+          {item.completed && (
+            <Ionicons name="checkmark" size={15} color="#FFFFFF" />
+          )}
+        </Animated.View>
+
+        <Text
+          style={[styles.taskTitle, item.completed && styles.completedText]}
+        >
+          {item.title}
+        </Text>
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={styles.deleteButton}
+        onPress={handleDeletePress}
+        hitSlop={8}
+        activeOpacity={0.65}
+        accessibilityLabel="Ýumuşy poz"
+      >
+        <Ionicons name="trash-outline" size={17} color={COLORS.danger} />
+      </TouchableOpacity>
+    </Animated.View>
+  );
+});
+
+export const TasksView: React.FC<Props> = React.memo(function TasksView({
   tasks,
   onAddTask,
   onToggleTask,
   onDeleteTask,
-}) => {
+}) {
   const [input, setInput] = useState("");
   const [filter, setFilter] = useState<TaskFilter>("all");
+
+  const listOpacity = useRef(new Animated.Value(1)).current;
+  const listTranslateY = useRef(new Animated.Value(0)).current;
+  const hasMountedFilterRef = useRef(false);
+
+  useEffect(() => {
+    if (!hasMountedFilterRef.current) {
+      hasMountedFilterRef.current = true;
+      return;
+    }
+
+    listOpacity.stopAnimation();
+    listTranslateY.stopAnimation();
+
+    listOpacity.setValue(0.35);
+    listTranslateY.setValue(5);
+
+    const anim = Animated.parallel([
+      Animated.timing(listOpacity, {
+        toValue: 1,
+        duration: 145,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(listTranslateY, {
+        toValue: 0,
+        duration: 145,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]);
+
+    anim.start();
+
+    return () => {
+      anim.stop();
+    };
+  }, [filter, listOpacity, listTranslateY]);
 
   const stats = useMemo(() => {
     const completed = tasks.filter((task) => task.completed).length;
@@ -76,7 +244,7 @@ export const TasksView: React.FC<Props> = ({
     }
   }, [tasks, filter]);
 
-  const handleSubmit = () => {
+  const handleSubmit = useCallback(() => {
     const trimmed = input.trim();
 
     if (!trimmed) return;
@@ -84,7 +252,7 @@ export const TasksView: React.FC<Props> = ({
     onAddTask(trimmed);
     setInput("");
     Keyboard.dismiss();
-  };
+  }, [input, onAddTask]);
 
   const getCount = (key: TaskFilter) => {
     switch (key) {
@@ -97,27 +265,8 @@ export const TasksView: React.FC<Props> = ({
     }
   };
 
-  const renderEmptyState = () => {
-    const emptyStates = {
-      all: {
-        icon: "clipboard-outline" as const,
-        title: "Entäk ýumuş ýok",
-        description: "Täze ýumuş goşup, günüňi meýilleşdir.",
-      },
-      active: {
-        icon: "checkmark-done-outline" as const,
-        title: "Ähli işler tamam!",
-        description: "Häzirlikçe ýerine ýetirilmeli ýumuş ýok.",
-      },
-      completed: {
-        icon: "hourglass-outline" as const,
-        title: "Entäk tamamlanan ýok",
-        description:
-          "Ýumuşlaryňy ýerine ýetireniňde olar şu ýerde peýda bolar.",
-      },
-    };
-
-    const state = emptyStates[filter];
+  const emptyState = useMemo(() => {
+    const state = EMPTY_STATES[filter];
 
     return (
       <View style={styles.emptyContainer}>
@@ -129,43 +278,17 @@ export const TasksView: React.FC<Props> = ({
         <Text style={styles.emptyDescription}>{state.description}</Text>
       </View>
     );
-  };
+  }, [filter]);
 
-  const renderTask = ({ item }: { item: TaskItem }) => (
-    <View style={styles.taskCard}>
-      <TouchableOpacity
-        style={styles.taskLeft}
-        onPress={() => onToggleTask(item.id)}
-        activeOpacity={0.75}
-        accessibilityRole="checkbox"
-        accessibilityState={{ checked: item.completed }}
-        accessibilityLabel={`${item.title}, ýagdaýyny üýtget`}
-      >
-        <View
-          style={[styles.checkbox, item.completed && styles.checkboxCompleted]}
-        >
-          {item.completed && (
-            <Ionicons name="checkmark" size={15} color="#FFFFFF" />
-          )}
-        </View>
-
-        <Text
-          style={[styles.taskTitle, item.completed && styles.completedText]}
-        >
-          {item.title}
-        </Text>
-      </TouchableOpacity>
-
-      <TouchableOpacity
-        style={styles.deleteButton}
-        onPress={() => onDeleteTask(item.id)}
-        hitSlop={8}
-        activeOpacity={0.7}
-        accessibilityLabel="Ýumuşy poz"
-      >
-        <Ionicons name="trash-outline" size={17} color={COLORS.danger} />
-      </TouchableOpacity>
-    </View>
+  const renderTask = useCallback(
+    ({ item }: { item: TaskItem }) => (
+      <TaskRow
+        item={item}
+        onToggleTask={onToggleTask}
+        onDeleteTask={onDeleteTask}
+      />
+    ),
+    [onToggleTask, onDeleteTask],
   );
 
   return (
@@ -289,26 +412,43 @@ export const TasksView: React.FC<Props> = ({
       </View>
 
       {/* Tasks */}
-      <FlatList
-        data={filteredTasks}
-        keyExtractor={(item) => item.id}
-        renderItem={renderTask}
-        ListEmptyComponent={renderEmptyState}
-        contentContainerStyle={[
-          styles.listContent,
-          filteredTasks.length === 0 && styles.emptyListContent,
+      <Animated.View
+        style={[
+          styles.listWrapper,
+          {
+            opacity: listOpacity,
+            transform: [{ translateY: listTranslateY }],
+          },
         ]}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-      />
+      >
+        <FlatList
+          data={filteredTasks}
+          keyExtractor={keyExtractor}
+          renderItem={renderTask}
+          ListEmptyComponent={emptyState}
+          contentContainerStyle={[
+            styles.listContent,
+            filteredTasks.length === 0 && styles.emptyListContent,
+          ]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          initialNumToRender={10}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews={Platform.OS === "android"}
+        />
+      </Animated.View>
     </View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
+  },
+
+  listWrapper: {
+    flex: 1,
   },
 
   // Header
