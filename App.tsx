@@ -40,6 +40,7 @@ import {
 import { TasksView } from "./src/components/TasksView";
 import { NoteCard } from "./src/components/NoteCard";
 import { NoteDraft, NoteEditorModal } from "./src/components/NoteEditorModal";
+import { SaveButton, SaveStatus } from "./src/components/SaveButton";
 
 // --------------------------------------------------
 // THEME
@@ -72,6 +73,7 @@ const SWIPE_DIRECTION_RATIO = 1.35;
 const SWIPE_PROGRESS_THRESHOLD = 0.18;
 const SWIPE_VELOCITY_THRESHOLD = 0.25;
 const SAVE_DEBOUNCE_MS = 200;
+const SAVE_TOAST_DURATION_MS = 1800;
 
 type CategoryFilter = "Ählisi" | CategoryType;
 
@@ -106,9 +108,13 @@ export default function App() {
   // Note modal state
   const [modalVisible, setModalVisible] = useState(false);
   const [editingNote, setEditingNote] = useState<NoteItem | null>(null);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
 
   // Separate queues prevent older storage writes
   // from overwriting newer data.
+  const isMountedRef = useRef(true);
+  const notesRef = useRef<NoteItem[]>(notes);
+  const tasksRef = useRef<TaskItem[]>(tasks);
   const notesSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const tasksSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const lastPersistedNotesRef = useRef<NoteItem[] | null>(null);
@@ -117,6 +123,11 @@ export default function App() {
   const pendingTasksRef = useRef<TaskItem[] | null>(null);
   const notesSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tasksSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const toastOpacity = useRef(new Animated.Value(0)).current;
+  const toastTranslateY = useRef(new Animated.Value(12)).current;
 
   // Page transition & swipe gesture state (both screens stay mounted)
   const { width: screenWidth } = useWindowDimensions();
@@ -175,8 +186,22 @@ export default function App() {
   }, [selectedCategory, notesListOpacity, notesListTranslateY]);
 
   useEffect(() => {
+    notesRef.current = notes;
+  }, [notes]);
+
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+
     return () => {
+      isMountedRef.current = false;
       activeTransitionRef.current?.stop();
+      if (saveFeedbackTimerRef.current) {
+        clearTimeout(saveFeedbackTimerRef.current);
+      }
     };
   }, []);
 
@@ -439,6 +464,120 @@ export default function App() {
     tasksSaveTimerRef.current = setTimeout(flushTasksSave, SAVE_DEBOUNCE_MS);
   }, [tasks, isLoaded, flushTasksSave]);
 
+  const showSaveToast = useCallback(
+    (nextStatus: "saved" | "error") => {
+      if (!isMountedRef.current) return;
+
+      if (saveFeedbackTimerRef.current) {
+        clearTimeout(saveFeedbackTimerRef.current);
+      }
+
+      setSaveStatus(nextStatus);
+      toastOpacity.stopAnimation();
+      toastTranslateY.stopAnimation();
+      toastOpacity.setValue(0);
+      toastTranslateY.setValue(12);
+
+      Animated.parallel([
+        Animated.timing(toastOpacity, {
+          toValue: 1,
+          duration: 160,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(toastTranslateY, {
+          toValue: 0,
+          duration: 160,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]).start();
+
+      saveFeedbackTimerRef.current = setTimeout(() => {
+        Animated.parallel([
+          Animated.timing(toastOpacity, {
+            toValue: 0,
+            duration: 160,
+            easing: Easing.in(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(toastTranslateY, {
+            toValue: 10,
+            duration: 160,
+            easing: Easing.in(Easing.cubic),
+            useNativeDriver: true,
+          }),
+        ]).start(({ finished }) => {
+          if (finished && isMountedRef.current) {
+            setSaveStatus("idle");
+          }
+        });
+      }, SAVE_TOAST_DURATION_MS);
+    },
+    [toastOpacity, toastTranslateY],
+  );
+
+  const handleSaveAll = useCallback(async () => {
+    if (notesSaveTimerRef.current) {
+      clearTimeout(notesSaveTimerRef.current);
+      notesSaveTimerRef.current = null;
+    }
+
+    if (tasksSaveTimerRef.current) {
+      clearTimeout(tasksSaveTimerRef.current);
+      tasksSaveTimerRef.current = null;
+    }
+
+    pendingNotesRef.current = null;
+    pendingTasksRef.current = null;
+
+    const notesSnapshot = notesRef.current;
+    const tasksSnapshot = tasksRef.current;
+    lastPersistedNotesRef.current = notesSnapshot;
+    lastPersistedTasksRef.current = tasksSnapshot;
+
+    setSaveStatus("saving");
+
+    const notesWrite = new Promise<boolean>((resolve) => {
+      notesSaveQueue.current = notesSaveQueue.current
+        .catch(() => undefined)
+        .then(async () => {
+          const saved = await saveNotes(notesSnapshot);
+          if (!saved) {
+            console.warn("Notes could not be saved.");
+          }
+          resolve(saved);
+        })
+        .catch((error) => {
+          console.warn("Notes could not be saved:", error);
+          resolve(false);
+        });
+    });
+
+    const tasksWrite = new Promise<boolean>((resolve) => {
+      tasksSaveQueue.current = tasksSaveQueue.current
+        .catch(() => undefined)
+        .then(async () => {
+          const saved = await saveTasks(tasksSnapshot);
+          if (!saved) {
+            console.warn("Tasks could not be saved.");
+          }
+          resolve(saved);
+        })
+        .catch((error) => {
+          console.warn("Tasks could not be saved:", error);
+          resolve(false);
+        });
+    });
+
+    const [notesSaved, tasksSaved] = await Promise.all([
+      notesWrite,
+      tasksWrite,
+    ]);
+
+    showSaveToast(notesSaved && tasksSaved ? "saved" : "error");
+  }, [showSaveToast]);
+
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextState) => {
       if (nextState === "background" || nextState === "inactive") {
@@ -684,17 +823,21 @@ export default function App() {
             </Text>
           </View>
 
-          <Pressable
-            style={({ pressed }) => [
-              styles.addButton,
-              pressed && styles.pressedScale,
-            ]}
-            onPress={openNewNoteModal}
-          >
-            <Ionicons name="add" size={21} color={COLORS.white} />
+          <View style={styles.headerActions}>
+            <SaveButton status={saveStatus} onPress={handleSaveAll} />
 
-            <Text style={styles.addButtonText}>Täze</Text>
-          </Pressable>
+            <Pressable
+              style={({ pressed }) => [
+                styles.addButton,
+                pressed && styles.pressedScale,
+              ]}
+              onPress={openNewNoteModal}
+            >
+              <Ionicons name="add" size={21} color={COLORS.white} />
+
+              <Text style={styles.addButtonText}>Täze</Text>
+            </Pressable>
+          </View>
         </View>
 
         {/* Search */}
@@ -800,6 +943,8 @@ export default function App() {
       openNewNoteModal,
       notesListOpacity,
       notesListTranslateY,
+      saveStatus,
+      handleSaveAll,
     ],
   );
 
@@ -879,8 +1024,46 @@ export default function App() {
             onAddTask={handleAddTask}
             onToggleTask={handleToggleTask}
             onDeleteTask={handleDeleteTask}
+            saveStatus={saveStatus}
+            onSaveAll={handleSaveAll}
           />
         </Animated.View>
+
+        {(saveStatus === "saved" || saveStatus === "error") && (
+          <Animated.View
+            pointerEvents="none"
+            accessibilityLiveRegion="polite"
+            style={[
+              styles.saveToast,
+              saveStatus === "error" && styles.saveToastError,
+              {
+                opacity: toastOpacity,
+                transform: [{ translateY: toastTranslateY }],
+              },
+            ]}
+          >
+            <Ionicons
+              name={
+                saveStatus === "error"
+                  ? "alert-circle-outline"
+                  : "checkmark-circle-outline"
+              }
+              size={17}
+              color={saveStatus === "error" ? COLORS.danger : COLORS.primary}
+            />
+
+            <Text
+              style={[
+                styles.saveToastText,
+                saveStatus === "error" && styles.saveToastTextError,
+              ]}
+            >
+              {saveStatus === "error"
+                ? "Ýatda saklamakda ýalňyşlyk"
+                : "Bellikler we ýumuşlar saklandy"}
+            </Text>
+          </Animated.View>
+        )}
       </View>
 
       {/* Bottom navigation */}
@@ -1045,6 +1228,12 @@ const styles = StyleSheet.create({
     color: COLORS.text,
     fontSize: 13,
     marginTop: 5,
+  },
+
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
   },
 
   addButton: {
@@ -1267,5 +1456,38 @@ const styles = StyleSheet.create({
   pressedNav: {
     opacity: 0.65,
     transform: [{ scale: 0.94 }],
+  },
+
+  saveToast: {
+    position: "absolute",
+    left: 20,
+    right: 20,
+    bottom: 14,
+    zIndex: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 12,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+
+  saveToastError: {
+    backgroundColor: "#F9EEEE",
+    borderColor: COLORS.danger,
+  },
+
+  saveToastText: {
+    color: COLORS.primaryDark,
+    fontSize: 13,
+    fontWeight: "700",
+  },
+
+  saveToastTextError: {
+    color: COLORS.danger,
   },
 });

@@ -1,80 +1,53 @@
-
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
   Easing,
-  View,
+  FlatList,
+  Keyboard,
+  Platform,
+  Pressable,
+  StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
-  FlatList,
-  Platform,
-  StyleSheet,
-  Keyboard,
+  View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { TaskItem } from "../types/todo";
+import { AppTheme } from "../theme/themes";
+import { Translations } from "../i18n/translations";
+import { SaveButton, SaveStatus } from "./SaveButton";
 
 interface Props {
   tasks: TaskItem[];
+  theme: AppTheme;
+  t: Translations;
+  isSecret?: boolean;
   onAddTask: (title: string) => void;
   onToggleTask: (id: string) => void;
   onDeleteTask: (id: string) => void;
+  saveStatus: SaveStatus;
+  onSaveAll: () => void;
 }
 
 type TaskFilter = "all" | "active" | "completed";
-
-const COLORS = {
-  background: "#F6F7F4",
-  surface: "#FFFFFF",
-  border: "#E9EDE8",
-  title: "#202923",
-  text: "#737D75",
-  muted: "#A0AAA2",
-  primary: "#39765A",
-  primarySoft: "#EAF2EC",
-  danger: "#C66B68",
-  dangerSoft: "#F9EEEE",
-  tabBackground: "#ECEFEB",
-};
-
-const FILTERS: {
-  key: TaskFilter;
-  label: string;
-}[] = [
-  { key: "all", label: "Ählisi" },
-  { key: "active", label: "Açyk" },
-  { key: "completed", label: "Tamamlanan" },
-];
-
-const EMPTY_STATES = {
-  all: {
-    icon: "clipboard-outline" as const,
-    title: "Entäk ýumuş ýok",
-    description: "Täze ýumuş goşup, günüňi meýilleşdir.",
-  },
-  active: {
-    icon: "checkmark-done-outline" as const,
-    title: "Ähli işler tamam!",
-    description: "Häzirlikçe ýerine ýetirilmeli ýumuş ýok.",
-  },
-  completed: {
-    icon: "hourglass-outline" as const,
-    title: "Entäk tamamlanan ýok",
-    description: "Ýumuşlaryňy ýerine ýetireniňde olar şu ýerde peýda bolar.",
-  },
-};
 
 const keyExtractor = (item: TaskItem) => item.id;
 
 interface TaskRowProps {
   item: TaskItem;
+  theme: AppTheme;
+  t: Translations;
+  isSecret: boolean;
   onToggleTask: (id: string) => void;
   onDeleteTask: (id: string) => void;
 }
 
 const TaskRow = React.memo(function TaskRow({
   item,
+  theme,
+  t,
+  isSecret,
   onToggleTask,
   onDeleteTask,
 }: TaskRowProps) {
@@ -88,7 +61,7 @@ const TaskRow = React.memo(function TaskRow({
     if (prevCompletedRef.current === item.completed) return;
     prevCompletedRef.current = item.completed;
 
-    checkScale.setValue(0.76);
+    checkScale.setValue(0.74);
     Animated.spring(checkScale, {
       toValue: 1,
       stiffness: 420,
@@ -124,11 +97,17 @@ const TaskRow = React.memo(function TaskRow({
     });
   }, [item.id, onDeleteTask, rowOpacity, rowTranslateX]);
 
+  const accentColor = isSecret ? theme.vaultPrimary : theme.primary;
+  const borderColor = isSecret ? theme.vaultBorder : theme.border;
+
   return (
     <Animated.View
       style={[
         styles.taskCard,
         {
+          backgroundColor: theme.surface,
+          borderColor,
+          shadowColor: theme.shadowColor,
           opacity: rowOpacity,
           transform: [{ translateX: rowTranslateX }],
         },
@@ -140,35 +119,42 @@ const TaskRow = React.memo(function TaskRow({
         activeOpacity={0.7}
         accessibilityRole="checkbox"
         accessibilityState={{ checked: item.completed }}
-        accessibilityLabel={`${item.title}, ýagdaýyny üýtget`}
+        accessibilityLabel={`${item.title}`}
       >
         <Animated.View
           style={[
             styles.checkbox,
-            item.completed && styles.checkboxCompleted,
-            { transform: [{ scale: checkScale }] },
+            {
+              borderColor: item.completed ? accentColor : theme.muted,
+              backgroundColor: item.completed ? accentColor : "transparent",
+              transform: [{ scale: checkScale }],
+            },
           ]}
         >
           {item.completed && (
-            <Ionicons name="checkmark" size={15} color="#FFFFFF" />
+            <Ionicons name="checkmark" size={14} color={theme.white} />
           )}
         </Animated.View>
 
         <Text
-          style={[styles.taskTitle, item.completed && styles.completedText]}
+          style={[
+            styles.taskTitle,
+            { color: item.completed ? theme.muted : theme.title },
+            item.completed && styles.completedText,
+          ]}
         >
           {item.title}
         </Text>
       </TouchableOpacity>
 
       <TouchableOpacity
-        style={styles.deleteButton}
+        style={[styles.deleteButton, { backgroundColor: theme.dangerSoft }]}
         onPress={handleDeletePress}
         hitSlop={8}
         activeOpacity={0.65}
-        accessibilityLabel="Ýumuşy poz"
+        accessibilityLabel={t.deleteTaskLabel}
       >
-        <Ionicons name="trash-outline" size={17} color={COLORS.danger} />
+        <Ionicons name="trash-outline" size={16} color={theme.danger} />
       </TouchableOpacity>
     </Animated.View>
   );
@@ -176,9 +162,14 @@ const TaskRow = React.memo(function TaskRow({
 
 export const TasksView: React.FC<Props> = React.memo(function TasksView({
   tasks,
+  theme,
+  t,
+  isSecret = false,
   onAddTask,
   onToggleTask,
   onDeleteTask,
+  saveStatus,
+  onSaveAll,
 }) {
   const [input, setInput] = useState("");
   const [filter, setFilter] = useState<TaskFilter>("all");
@@ -186,6 +177,9 @@ export const TasksView: React.FC<Props> = React.memo(function TasksView({
   const listOpacity = useRef(new Animated.Value(1)).current;
   const listTranslateY = useRef(new Animated.Value(0)).current;
   const hasMountedFilterRef = useRef(false);
+
+  const accentColor = isSecret ? theme.vaultPrimary : theme.primary;
+  const accentSoft = isSecret ? theme.vaultSoft : theme.primarySoft;
 
   useEffect(() => {
     if (!hasMountedFilterRef.current) {
@@ -235,18 +229,28 @@ export const TasksView: React.FC<Props> = React.memo(function TasksView({
     switch (filter) {
       case "active":
         return tasks.filter((task) => !task.completed);
-
       case "completed":
         return tasks.filter((task) => task.completed);
-
       default:
         return tasks;
     }
   }, [tasks, filter]);
 
+  const filters = useMemo(
+    () => [
+      { key: "all" as const, label: t.filterAll, count: stats.total },
+      { key: "active" as const, label: t.filterActive, count: stats.active },
+      {
+        key: "completed" as const,
+        label: t.filterCompleted,
+        count: stats.completed,
+      },
+    ],
+    [t, stats],
+  );
+
   const handleSubmit = useCallback(() => {
     const trimmed = input.trim();
-
     if (!trimmed) return;
 
     onAddTask(trimmed);
@@ -254,139 +258,160 @@ export const TasksView: React.FC<Props> = React.memo(function TasksView({
     Keyboard.dismiss();
   }, [input, onAddTask]);
 
-  const getCount = (key: TaskFilter) => {
-    switch (key) {
-      case "active":
-        return stats.active;
-      case "completed":
-        return stats.completed;
-      default:
-        return stats.total;
-    }
-  };
-
   const emptyState = useMemo(() => {
-    const state = EMPTY_STATES[filter];
+    const config =
+      filter === "active"
+        ? {
+            icon: "checkmark-done-outline" as const,
+            title: t.emptyTasksActiveTitle,
+            desc: t.emptyTasksActiveDesc,
+          }
+        : filter === "completed"
+          ? {
+              icon: "hourglass-outline" as const,
+              title: t.emptyTasksDoneTitle,
+              desc: t.emptyTasksDoneDesc,
+            }
+          : {
+              icon: isSecret
+                ? ("lock-closed-outline" as const)
+                : ("checkbox-outline" as const),
+              title: isSecret ? t.vaultEmptyTasksTitle : t.emptyTasksAllTitle,
+              desc: isSecret ? t.vaultEmptyTasksDesc : t.emptyTasksAllDesc,
+            };
 
     return (
       <View style={styles.emptyContainer}>
-        <View style={styles.emptyIcon}>
-          <Ionicons name={state.icon} size={29} color={COLORS.primary} />
+        <View style={[styles.emptyIcon, { backgroundColor: accentSoft }]}>
+          <Ionicons name={config.icon} size={30} color={accentColor} />
         </View>
-
-        <Text style={styles.emptyTitle}>{state.title}</Text>
-        <Text style={styles.emptyDescription}>{state.description}</Text>
+        <Text style={[styles.emptyTitle, { color: theme.title }]}>
+          {config.title}
+        </Text>
+        <Text style={[styles.emptyDescription, { color: theme.text }]}>
+          {config.desc}
+        </Text>
       </View>
     );
-  }, [filter]);
+  }, [filter, t, isSecret, accentSoft, accentColor, theme]);
 
   const renderTask = useCallback(
     ({ item }: { item: TaskItem }) => (
       <TaskRow
         item={item}
+        theme={theme}
+        t={t}
+        isSecret={isSecret}
         onToggleTask={onToggleTask}
         onDeleteTask={onDeleteTask}
       />
     ),
-    [onToggleTask, onDeleteTask],
+    [theme, t, isSecret, onToggleTask, onDeleteTask],
   );
 
   return (
     <View style={styles.container}>
-      {/* Header */}
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.eyebrow}>GÜNDELIK MEÝILNAMA</Text>
-          <Text style={styles.heading}>Ýumuşlar</Text>
-          <Text style={styles.subtitle}>
-            Maksatlaryňy bir-birden ýerine ýetir.
+      {/* Compact editorial header (actions live in bottom thumb zone) */}
+      {!isSecret && (
+        <View style={styles.header}>
+          <View style={styles.headerTextBlock}>
+            <Text style={[styles.eyebrow, { color: accentColor }]}>
+              {t.tasksEyebrow}
+            </Text>
+            <Text style={[styles.heading, { color: theme.title }]}>
+              {t.tasksHeading}
+            </Text>
+            <Text style={[styles.subtitle, { color: theme.text }]}>
+              {t.tasksSubtitle}
+            </Text>
+          </View>
+
+          <View style={[styles.headerBadge, { backgroundColor: accentSoft }]}>
+            <Ionicons
+              name="checkmark-done-outline"
+              size={22}
+              color={accentColor}
+            />
+          </View>
+        </View>
+      )}
+
+      {/* Exotic Stats Pill Row */}
+      <View
+        style={[
+          styles.statsCard,
+          {
+            backgroundColor: theme.surface,
+            borderColor: isSecret ? theme.vaultBorder : theme.border,
+          },
+        ]}
+      >
+        <View style={styles.statItem}>
+          <Text style={[styles.statValue, { color: theme.title }]}>
+            {stats.total}
+          </Text>
+          <Text style={[styles.statLabel, { color: theme.text }]}>
+            {t.statTotal}
           </Text>
         </View>
 
-        <View style={styles.headerIcon}>
-          <Ionicons
-            name="checkmark-done-outline"
-            size={23}
-            color={COLORS.primary}
-          />
-        </View>
-      </View>
-
-      {/* Statistics */}
-      <View style={styles.statsCard}>
-        <View style={styles.statItem}>
-          <Text style={styles.statValue}>{stats.total}</Text>
-          <Text style={styles.statLabel}>Ähli</Text>
-        </View>
-
-        <View style={styles.statDivider} />
+        <View style={[styles.statDivider, { backgroundColor: theme.border }]} />
 
         <View style={styles.statItem}>
-          <Text style={styles.statValue}>{stats.active}</Text>
-          <Text style={styles.statLabel}>Garaşýan</Text>
+          <Text style={[styles.statValue, { color: accentColor }]}>
+            {stats.active}
+          </Text>
+          <Text style={[styles.statLabel, { color: theme.text }]}>
+            {t.statPending}
+          </Text>
         </View>
 
-        <View style={styles.statDivider} />
+        <View style={[styles.statDivider, { backgroundColor: theme.border }]} />
 
         <View style={styles.statItem}>
-          <Text style={[styles.statValue, styles.completedValue]}>
+          <Text style={[styles.statValue, { color: theme.success }]}>
             {stats.completed}
           </Text>
-          <Text style={styles.statLabel}>Tamamlanan</Text>
+          <Text style={[styles.statLabel, { color: theme.text }]}>
+            {t.statDone}
+          </Text>
         </View>
       </View>
 
-      {/* Add task */}
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Täze ýumuş</Text>
-      </View>
-
-      <View style={styles.inputCard}>
-        <Ionicons name="add-circle-outline" size={21} color={COLORS.muted} />
-
-        <TextInput
-          style={styles.input}
-          placeholder="Näme etmeli?"
-          placeholderTextColor="#A0AAA2"
-          value={input}
-          onChangeText={setInput}
-          onSubmitEditing={handleSubmit}
-          returnKeyType="done"
-          maxLength={200}
-          accessibilityLabel="Täze ýumuşyň ady"
-        />
-
-        <TouchableOpacity
-          style={[styles.addButton, !input.trim() && styles.addButtonDisabled]}
-          onPress={handleSubmit}
-          disabled={!input.trim()}
-          activeOpacity={0.8}
-          accessibilityLabel="Ýumuş goş"
-        >
-          <Ionicons name="arrow-up" size={21} color="#FFFFFF" />
-        </TouchableOpacity>
-      </View>
-
-      {/* Filters */}
-      <View style={styles.filterHeader}>
-        <Text style={styles.sectionTitle}>Ýumuş sanawy</Text>
-      </View>
-
-      <View style={styles.filterRow}>
-        {FILTERS.map((tab) => {
+      {/* Filter pills */}
+      <View
+        style={[
+          styles.filterRow,
+          {
+            backgroundColor: theme.surfaceSecondary,
+            borderColor: theme.border,
+          },
+        ]}
+      >
+        {filters.map((tab) => {
           const isActive = filter === tab.key;
 
           return (
-            <TouchableOpacity
+            <Pressable
               key={tab.key}
-              style={[styles.filterBtn, isActive && styles.activeFilter]}
+              style={({ pressed }) => [
+                styles.filterBtn,
+                isActive && {
+                  backgroundColor: accentColor,
+                  shadowColor: accentColor,
+                },
+                isActive && styles.filterBtnActiveShadow,
+                pressed && styles.filterPressed,
+              ]}
               onPress={() => setFilter(tab.key)}
-              activeOpacity={0.8}
               accessibilityRole="tab"
               accessibilityState={{ selected: isActive }}
             >
               <Text
-                style={[styles.filterText, isActive && styles.activeFilterText]}
+                style={[
+                  styles.filterText,
+                  { color: isActive ? theme.white : theme.text },
+                ]}
               >
                 {tab.label}
               </Text>
@@ -394,24 +419,28 @@ export const TasksView: React.FC<Props> = React.memo(function TasksView({
               <View
                 style={[
                   styles.filterCount,
-                  isActive && styles.activeFilterCount,
+                  {
+                    backgroundColor: isActive
+                      ? "rgba(255,255,255,0.22)"
+                      : theme.surface,
+                  },
                 ]}
               >
                 <Text
                   style={[
                     styles.filterCountText,
-                    isActive && styles.activeFilterCountText,
+                    { color: isActive ? theme.white : theme.text },
                   ]}
                 >
-                  {getCount(tab.key)}
+                  {tab.count}
                 </Text>
               </View>
-            </TouchableOpacity>
+            </Pressable>
           );
         })}
       </View>
 
-      {/* Tasks */}
+      {/* Tasks List */}
       <Animated.View
         style={[
           styles.listWrapper,
@@ -438,6 +467,64 @@ export const TasksView: React.FC<Props> = React.memo(function TasksView({
           removeClippedSubviews={Platform.OS === "android"}
         />
       </Animated.View>
+
+      {/* Ergonomic Bottom Thumb-Zone Dock: Add Task + Save All */}
+      <View
+        style={[
+          styles.bottomDock,
+          {
+            backgroundColor: theme.dockBg,
+            borderColor: isSecret ? theme.vaultBorder : theme.glassBorder,
+            shadowColor: theme.shadowColor,
+          },
+        ]}
+      >
+        <SaveButton
+          status={saveStatus}
+          onPress={onSaveAll}
+          theme={theme}
+          accent={isSecret ? "vault" : "primary"}
+          accessibilityLabel={t.saveAllA11y}
+        />
+
+        <View
+          style={[
+            styles.inputCard,
+            {
+              backgroundColor: theme.surfaceSecondary,
+              borderColor: theme.border,
+            },
+          ]}
+        >
+          <TextInput
+            style={[styles.input, { color: theme.title }]}
+            placeholder={t.taskInputPlaceholder}
+            placeholderTextColor={theme.muted}
+            value={input}
+            onChangeText={setInput}
+            onSubmitEditing={handleSubmit}
+            returnKeyType="done"
+            maxLength={200}
+            accessibilityLabel={t.addTaskLabel}
+          />
+
+          <TouchableOpacity
+            style={[
+              styles.addButton,
+              {
+                backgroundColor: input.trim() ? accentColor : theme.muted,
+                opacity: input.trim() ? 1 : 0.45,
+              },
+            ]}
+            onPress={handleSubmit}
+            disabled={!input.trim()}
+            activeOpacity={0.75}
+            accessibilityLabel={t.addTaskLabel}
+          >
+            <Ionicons name="arrow-up" size={20} color={theme.white} />
+          </TouchableOpacity>
+        </View>
+      </View>
     </View>
   );
 });
@@ -447,58 +534,50 @@ const styles = StyleSheet.create({
     flex: 1,
   },
 
-  listWrapper: {
-    flex: 1,
-  },
-
-  // Header
   header: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 22,
+    marginBottom: 16,
+  },
+
+  headerTextBlock: {
+    flex: 1,
   },
 
   eyebrow: {
     fontSize: 10,
-    fontWeight: "700",
-    letterSpacing: 1.5,
-    color: COLORS.primary,
-    marginBottom: 6,
+    fontWeight: "800",
+    letterSpacing: 1.6,
+    marginBottom: 5,
   },
 
   heading: {
-    fontSize: 29,
+    fontSize: 28,
     fontWeight: "800",
-    letterSpacing: -0.9,
-    color: COLORS.title,
+    letterSpacing: -0.8,
   },
 
   subtitle: {
     fontSize: 13,
-    color: COLORS.text,
-    marginTop: 5,
+    marginTop: 4,
   },
 
-  headerIcon: {
+  headerBadge: {
     width: 46,
     height: 46,
     borderRadius: 15,
-    backgroundColor: COLORS.primarySoft,
     alignItems: "center",
     justifyContent: "center",
   },
 
-  // Statistics
   statsCard: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 16,
-    paddingVertical: 17,
-    marginBottom: 25,
+    borderRadius: 18,
+    paddingVertical: 14,
+    marginBottom: 14,
   },
 
   statItem: {
@@ -507,155 +586,99 @@ const styles = StyleSheet.create({
   },
 
   statValue: {
-    fontSize: 23,
+    fontSize: 22,
     fontWeight: "800",
-    color: COLORS.title,
     letterSpacing: -0.5,
-  },
-
-  completedValue: {
-    color: COLORS.primary,
   },
 
   statLabel: {
     fontSize: 11,
-    color: COLORS.text,
-    fontWeight: "500",
-    marginTop: 4,
+    fontWeight: "600",
+    marginTop: 3,
   },
 
   statDivider: {
     width: 1,
-    height: 32,
-    backgroundColor: COLORS.border,
-  },
-
-  // Section headers
-  sectionHeader: {
-    marginBottom: 10,
-  },
-
-  sectionTitle: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: COLORS.title,
-    letterSpacing: -0.2,
-  },
-
-  // Input
-  inputCard: {
-    height: 58,
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 14,
-    paddingHorizontal: 13,
-    gap: 10,
-    marginBottom: 25,
-  },
-
-  input: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 14,
-    color: COLORS.title,
-    paddingVertical: 8,
-  },
-
-  addButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 11,
-    backgroundColor: COLORS.primary,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-
-  addButtonDisabled: {
-    backgroundColor: "#AAB9AE",
-  },
-
-  // Filters
-  filterHeader: {
-    marginBottom: 11,
+    height: 28,
   },
 
   filterRow: {
     flexDirection: "row",
-    gap: 7,
-    marginBottom: 15,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 4,
+    gap: 4,
+    marginBottom: 14,
   },
 
   filterBtn: {
     flex: 1,
-    minHeight: 39,
+    minHeight: 38,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 5,
-    backgroundColor: COLORS.tabBackground,
     borderRadius: 10,
-    paddingHorizontal: 5,
-    paddingVertical: 8,
+    paddingHorizontal: 6,
   },
 
-  activeFilter: {
-    backgroundColor: COLORS.primary,
+  filterBtnActiveShadow: {
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.22,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+
+  filterPressed: {
+    opacity: 0.8,
+    transform: [{ scale: 0.96 }],
   },
 
   filterText: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: COLORS.text,
-  },
-
-  activeFilterText: {
-    color: "#FFFFFF",
+    fontSize: 12,
+    fontWeight: "700",
   },
 
   filterCount: {
     minWidth: 18,
     height: 18,
     borderRadius: 6,
-    backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 4,
   },
 
-  activeFilterCount: {
-    backgroundColor: "rgba(255,255,255,0.18)",
-  },
-
   filterCountText: {
     fontSize: 10,
-    fontWeight: "700",
-    color: COLORS.text,
+    fontWeight: "800",
   },
 
-  activeFilterCountText: {
-    color: "#FFFFFF",
+  listWrapper: {
+    flex: 1,
   },
 
-  // Task cards
   listContent: {
-    paddingBottom: 30,
+    paddingBottom: 92,
+  },
+
+  emptyListContent: {
+    flexGrow: 1,
   },
 
   taskCard: {
-    minHeight: 64,
+    minHeight: 62,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 14,
+    borderRadius: 16,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    marginBottom: 9,
+    marginBottom: 10,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
   },
 
   taskLeft: {
@@ -668,31 +691,22 @@ const styles = StyleSheet.create({
   },
 
   checkbox: {
-    width: 22,
-    height: 22,
-    borderRadius: 7,
-    borderWidth: 1.6,
-    borderColor: "#C8D0C9",
-    backgroundColor: "#FFFFFF",
+    width: 24,
+    height: 24,
+    borderRadius: 8,
+    borderWidth: 1.8,
     alignItems: "center",
     justifyContent: "center",
   },
 
-  checkboxCompleted: {
-    backgroundColor: COLORS.primary,
-    borderColor: COLORS.primary,
-  },
-
   taskTitle: {
     flex: 1,
-    fontSize: 14,
+    fontSize: 14.5,
     lineHeight: 20,
     fontWeight: "600",
-    color: COLORS.title,
   },
 
   completedText: {
-    color: COLORS.muted,
     textDecorationLine: "line-through",
   },
 
@@ -700,28 +714,21 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 10,
-    backgroundColor: COLORS.dangerSoft,
     alignItems: "center",
     justifyContent: "center",
-  },
-
-  // Empty state
-  emptyListContent: {
-    flexGrow: 1,
   },
 
   emptyContainer: {
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 25,
-    paddingVertical: 45,
+    paddingVertical: 40,
   },
 
   emptyIcon: {
-    width: 64,
-    height: 64,
+    width: 66,
+    height: 66,
     borderRadius: 22,
-    backgroundColor: COLORS.primarySoft,
     alignItems: "center",
     justifyContent: "center",
     marginBottom: 16,
@@ -729,17 +736,60 @@ const styles = StyleSheet.create({
 
   emptyTitle: {
     fontSize: 16,
-    fontWeight: "700",
-    color: COLORS.title,
+    fontWeight: "800",
     textAlign: "center",
   },
 
   emptyDescription: {
     fontSize: 13,
     lineHeight: 20,
-    color: COLORS.text,
     textAlign: "center",
     marginTop: 7,
-    maxWidth: 250,
+    maxWidth: 260,
+  },
+
+  // Bottom thumb-zone dock
+  bottomDock: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    padding: 8,
+    borderRadius: 20,
+    borderWidth: 1,
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.16,
+    shadowRadius: 20,
+    elevation: 8,
+  },
+
+  inputCard: {
+    flex: 1,
+    height: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingLeft: 13,
+    paddingRight: 5,
+    gap: 8,
+  },
+
+  input: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 14,
+    paddingVertical: 6,
+  },
+
+  addButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
   },
 });

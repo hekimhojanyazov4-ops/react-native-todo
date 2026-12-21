@@ -2,45 +2,43 @@ import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import { Animated, Easing, Pressable, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { NoteItem } from "../types/todo";
+import { AppTheme } from "../theme/themes";
+import { Translations } from "../i18n/translations";
 
 interface Props {
   item: NoteItem;
+  theme: AppTheme;
+  t: Translations;
+  isSecret?: boolean;
   onEdit: (note: NoteItem) => void;
   onToggleComplete: (id: string) => void;
   onDelete: (id: string) => void;
 }
 
-const COLORS = {
-  surface: "#FFFFFF",
-  surfaceSecondary: "#EFF2ED",
-  primary: "#39765A",
-  title: "#202923",
-  text: "#667168",
-  muted: "#98A199",
-  border: "#E6EAE4",
-  danger: "#C66B68",
-};
+const formatterCache = new Map<string, Intl.DateTimeFormat | null>();
 
-const dateFormatter = (() => {
-  try {
-    return new Intl.DateTimeFormat("tk-TM", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    });
-  } catch {
-    return null;
+const formatDate = (timestamp: number, locale: string): string => {
+  let formatter = formatterCache.get(locale);
+
+  if (formatter === undefined) {
+    try {
+      formatter = new Intl.DateTimeFormat(locale, {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
+    } catch {
+      formatter = null;
+    }
+    formatterCache.set(locale, formatter);
   }
-})();
 
-const formatDate = (timestamp: number): string => {
   const date = new Date(timestamp);
-
-  if (dateFormatter) {
-    return dateFormatter.format(date);
+  if (formatter) {
+    return formatter.format(date);
   }
 
-  return date.toLocaleDateString("tk-TM", {
+  return date.toLocaleDateString(locale, {
     day: "numeric",
     month: "short",
     year: "numeric",
@@ -49,13 +47,16 @@ const formatDate = (timestamp: number): string => {
 
 export const NoteCard = React.memo(function NoteCard({
   item,
+  theme,
+  t,
+  isSecret = false,
   onEdit,
   onToggleComplete,
   onDelete,
 }: Props) {
   const formattedDate = useMemo(
-    () => formatDate(item.updatedAt),
-    [item.updatedAt],
+    () => formatDate(item.updatedAt, t.locale),
+    [item.updatedAt, t.locale],
   );
 
   const rowOpacity = useRef(new Animated.Value(1)).current;
@@ -68,7 +69,7 @@ export const NoteCard = React.memo(function NoteCard({
     if (prevCompletedRef.current === item.completed) return;
     prevCompletedRef.current = item.completed;
 
-    checkScale.setValue(0.78);
+    checkScale.setValue(0.76);
     Animated.spring(checkScale, {
       toValue: 1,
       stiffness: 420,
@@ -104,98 +105,141 @@ export const NoteCard = React.memo(function NoteCard({
     });
   }, [item.id, onDelete, rowOpacity, rowTranslateX]);
 
+  const accentColor = isSecret ? theme.vaultPrimary : theme.primary;
+  const accentSoft = isSecret ? theme.vaultSoft : theme.primarySoft;
+  const borderColor = isSecret ? theme.vaultBorder : theme.border;
+
   return (
     <Animated.View
       style={[
         styles.noteCard,
         {
+          backgroundColor: theme.surface,
+          borderColor,
+          shadowColor: theme.shadowColor,
           opacity: rowOpacity,
           transform: [{ translateX: rowTranslateX }],
         },
+        item.completed && styles.completedCard,
       ]}
     >
-      <View style={styles.noteTopRow}>
-        <View style={styles.noteCategory}>
-          <View style={styles.categoryDot} />
+      <View style={[styles.accentRail, { backgroundColor: item.completed ? theme.muted : accentColor }]} />
 
-          <Text style={styles.noteCategoryText}>{item.category}</Text>
+      <View style={styles.cardBody}>
+        <View style={styles.noteTopRow}>
+          <View style={[styles.noteCategory, { backgroundColor: accentSoft }]}>
+            <Ionicons
+              name={isSecret ? "lock-closed" : "sparkles"}
+              size={10}
+              color={accentColor}
+            />
+            <Text style={[styles.noteCategoryText, { color: accentColor }]}>
+              {t.categoryLabels[item.category]}
+            </Text>
+          </View>
+
+          <View style={styles.dateWrap}>
+            <Ionicons name="time-outline" size={12} color={theme.muted} />
+            <Text style={[styles.noteDate, { color: theme.muted }]}>
+              {formattedDate}
+            </Text>
+          </View>
         </View>
 
-        <Text style={styles.noteDate}>{formattedDate}</Text>
-      </View>
-
-      <Pressable
-        style={({ pressed }) => [
-          styles.noteContent,
-          pressed && styles.cardPressed,
-        ]}
-        onPress={() => onEdit(item)}
-      >
-        <Text
-          style={[
-            styles.noteTitle,
-            item.completed && styles.completedNoteTitle,
-          ]}
-          numberOfLines={2}
-        >
-          {item.title}
-        </Text>
-
-        {!!item.content && (
-          <Text style={styles.noteDescription} numberOfLines={3}>
-            {item.content}
-          </Text>
-        )}
-      </Pressable>
-
-      <View style={styles.noteFooter}>
         <Pressable
           style={({ pressed }) => [
-            styles.noteAction,
-            pressed && styles.actionPressed,
+            styles.noteContent,
+            pressed && styles.cardPressed,
           ]}
-          onPress={() => onToggleComplete(item.id)}
-          hitSlop={8}
+          onPress={() => onEdit(item)}
         >
-          <Animated.View style={{ transform: [{ scale: checkScale }] }}>
-            <Ionicons
-              name={
-                item.completed ? "checkmark-circle" : "checkmark-circle-outline"
-              }
-              size={19}
-              color={item.completed ? COLORS.primary : COLORS.muted}
-            />
-          </Animated.View>
-
-          <Text style={styles.noteActionText}>
-            {item.completed ? "Tamamlandy" : "Tamamla"}
+          <Text
+            style={[
+              styles.noteTitle,
+              { color: item.completed ? theme.muted : theme.title },
+              item.completed && styles.completedNoteTitle,
+            ]}
+            numberOfLines={2}
+          >
+            {item.title}
           </Text>
+
+          {!!item.content && (
+            <Text
+              style={[
+                styles.noteDescription,
+                { color: item.completed ? theme.muted : theme.text },
+              ]}
+              numberOfLines={3}
+            >
+              {item.content}
+            </Text>
+          )}
         </Pressable>
 
-        <View style={styles.noteRightActions}>
+        <View style={[styles.noteFooter, { borderTopColor: theme.border }]}>
           <Pressable
             style={({ pressed }) => [
-              styles.iconButton,
-              pressed && styles.iconButtonPressed,
+              styles.noteAction,
+              {
+                backgroundColor: item.completed
+                  ? theme.successSoft
+                  : theme.surfaceSecondary,
+              },
+              pressed && styles.actionPressed,
             ]}
-            onPress={() => onEdit(item)}
+            onPress={() => onToggleComplete(item.id)}
             hitSlop={8}
-            accessibilityLabel="Belligi üýtget"
           >
-            <Ionicons name="create-outline" size={19} color={COLORS.text} />
+            <Animated.View style={{ transform: [{ scale: checkScale }] }}>
+              <Ionicons
+                name={
+                  item.completed
+                    ? "checkmark-circle"
+                    : "ellipse-outline"
+                }
+                size={17}
+                color={item.completed ? theme.success : theme.muted}
+              />
+            </Animated.View>
+
+            <Text
+              style={[
+                styles.noteActionText,
+                { color: item.completed ? theme.success : theme.text },
+              ]}
+            >
+              {item.completed ? t.completedBtn : t.completeBtn}
+            </Text>
           </Pressable>
 
-          <Pressable
-            style={({ pressed }) => [
-              styles.iconButton,
-              pressed && styles.iconButtonPressed,
-            ]}
-            onPress={handleDeletePress}
-            hitSlop={8}
-            accessibilityLabel="Belligi poz"
-          >
-            <Ionicons name="trash-outline" size={18} color={COLORS.danger} />
-          </Pressable>
+          <View style={styles.noteRightActions}>
+            <Pressable
+              style={({ pressed }) => [
+                styles.iconButton,
+                { backgroundColor: theme.surfaceSecondary },
+                pressed && styles.iconButtonPressed,
+              ]}
+              onPress={() => onEdit(item)}
+              hitSlop={8}
+              accessibilityLabel={t.editLabel}
+            >
+              <Ionicons name="create-outline" size={17} color={theme.text} />
+            </Pressable>
+
+            <Pressable
+              style={({ pressed }) => [
+                styles.iconButton,
+                { backgroundColor: theme.dangerSoft },
+                pressed && styles.iconButtonPressed,
+              ]}
+              onPress={handleDeletePress}
+              hitSlop={8}
+              accessibilityLabel={t.deleteLabel}
+            >
+              <Ionicons name="trash-outline" size={16} color={theme.danger} />
+            </Pressable>
+          </View>
         </View>
       </View>
     </Animated.View>
@@ -204,72 +248,87 @@ export const NoteCard = React.memo(function NoteCard({
 
 const styles = StyleSheet.create({
   noteCard: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 15,
+    flexDirection: "row",
+    borderRadius: 18,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    marginBottom: 12,
+    overflow: "hidden",
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.06,
+    shadowRadius: 14,
+    elevation: 2,
+  },
+
+  completedCard: {
+    opacity: 0.82,
+  },
+
+  accentRail: {
+    width: 4,
+  },
+
+  cardBody: {
+    flex: 1,
     padding: 15,
-    marginBottom: 11,
   },
 
   noteTopRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 13,
+    marginBottom: 11,
   },
 
   noteCategory: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-  },
-
-  categoryDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: COLORS.primary,
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
   },
 
   noteCategoryText: {
-    color: COLORS.primary,
     fontSize: 11,
     fontWeight: "700",
+    letterSpacing: 0.1,
+  },
+
+  dateWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
   },
 
   noteDate: {
-    color: COLORS.muted,
     fontSize: 11,
+    fontWeight: "500",
   },
 
   noteContent: {
-    paddingBottom: 14,
+    paddingBottom: 13,
   },
 
   noteTitle: {
-    color: COLORS.title,
     fontSize: 16,
     fontWeight: "700",
     lineHeight: 22,
+    letterSpacing: -0.25,
     marginBottom: 5,
   },
 
   completedNoteTitle: {
-    color: COLORS.muted,
     textDecorationLine: "line-through",
   },
 
   noteDescription: {
-    color: COLORS.text,
     fontSize: 13,
-    lineHeight: 20,
+    lineHeight: 19,
   },
 
   noteFooter: {
     borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-    paddingTop: 11,
+    paddingTop: 10,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -279,10 +338,12 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
   },
 
   noteActionText: {
-    color: COLORS.text,
     fontSize: 12,
     fontWeight: "600",
   },
@@ -294,10 +355,9 @@ const styles = StyleSheet.create({
   },
 
   iconButton: {
-    width: 32,
-    height: 32,
-    borderRadius: 9,
-    backgroundColor: COLORS.surfaceSecondary,
+    width: 34,
+    height: 34,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -307,7 +367,7 @@ const styles = StyleSheet.create({
   },
 
   actionPressed: {
-    opacity: 0.65,
+    opacity: 0.68,
     transform: [{ scale: 0.96 }],
   },
 
